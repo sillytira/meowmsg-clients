@@ -1,0 +1,73 @@
+name: MeowMSG
+options:
+  bundleIdPrefix: com.meowmsg
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SWIFT_VERSION: "5.9"
+targets:
+  MeowMSG:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+      - path: Shared
+      - path: Resources
+    dependencies:
+      - target: MeowMSGWidget
+    settings:
+      base:
+        PRODUCT_NAME: MeowMSG
+        PRODUCT_BUNDLE_IDENTIFIER: com.meowmsg.ios
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Vendor"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lmeowmsg_core"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: MeowMSG
+        CFBundleURLTypes:
+          - CFBundleURLName: com.meowmsg.ios
+            CFBundleURLSchemes:
+              - meowmsg
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        UIBackgroundModes:
+          - audio
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIViewControllerBasedStatusBarAppearance: false
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSCameraUsageDescription: "MeowMSG uses your camera for E2EE video calls and photo capture."
+        NSMicrophoneUsageDescription: "MeowMSG uses your microphone for voice channels and calls."
+        NSPhotoLibraryUsageDescription: "MeowMSG uses your photo library to share images, stickers, and avatars."
+  MeowMSGWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: WidgetSources
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_NAME: MeowMSGWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.meowmsg.ios.widget
+        SKIP_INSTALL: YES
+    info:
+      path: WidgetInfo.plist
+      properties:
+        CFBundleDisplayName: MeowMSG Live Activity
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

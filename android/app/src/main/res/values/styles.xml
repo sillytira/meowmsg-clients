@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MeowMSG" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/meow_bg</item>
+        <item name="android:statusBarColor">@color/meow_bg</item>
+        <item name="android:navigationBarColor">@color/meow_bg</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+
+    <color name="meow_bg">#111114</color>
+</resources>

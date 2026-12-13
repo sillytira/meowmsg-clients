@@ -1,0 +1,18 @@
+[package]
+name = "meowmsg_core"
+version = "1.0.0"
+edition = "2021"
+description = "Shared lightweight Rust native core for MeowMSG iOS, Android, and Desktop apps"
+
+[lib]
+name = "meowmsg_core"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
