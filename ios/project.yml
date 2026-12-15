@@ -3,9 +3,16 @@ options:
   bundleIdPrefix: com.meowmsg
   deploymentTarget:
     iOS: "16.0"
+packages:
+  SocketIO:
+    url: https://github.com/socketio/socket.io-client-swift
+    from: 16.1.0
+  WebRTC:
+    url: https://github.com/stasel/WebRTC
+    from: 125.0.0
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
     SWIFT_VERSION: "5.9"
@@ -20,17 +27,15 @@ targets:
       - path: Resources
     dependencies:
       - target: MeowMSGWidget
+      - target: MeowMSGBroadcast
+      - package: SocketIO
+      - package: WebRTC
+    entitlements:
+      path: Entitlements/MeowMSG.entitlements
     settings:
       base:
         PRODUCT_NAME: MeowMSG
         PRODUCT_BUNDLE_IDENTIFIER: com.meowmsg.ios
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
-        LIBRARY_SEARCH_PATHS:
-          - "$(inherited)"
-          - "$(PROJECT_DIR)/Vendor"
-        OTHER_LDFLAGS:
-          - "$(inherited)"
-          - "-lmeowmsg_core"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Info.plist
@@ -44,14 +49,16 @@ targets:
         NSSupportsLiveActivitiesFrequentUpdates: true
         UIBackgroundModes:
           - audio
+          - voip
+          - fetch
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIViewControllerBasedStatusBarAppearance: false
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSCameraUsageDescription: "MeowMSG uses your camera for E2EE video calls and photo capture."
-        NSMicrophoneUsageDescription: "MeowMSG uses your microphone for voice channels and calls."
+        NSCameraUsageDescription: "MeowMSG uses your camera for E2EE video calls."
+        NSMicrophoneUsageDescription: "MeowMSG uses your microphone for voice channels, calls, and screen broadcasts."
         NSPhotoLibraryUsageDescription: "MeowMSG uses your photo library to share images, stickers, and avatars."
   MeowMSGWidget:
     type: app-extension
@@ -60,6 +67,8 @@ targets:
     sources:
       - path: WidgetSources
       - path: Shared
+    entitlements:
+      path: Entitlements/MeowMSGWidget.entitlements
     settings:
       base:
         PRODUCT_NAME: MeowMSGWidget
@@ -71,3 +80,21 @@ targets:
         CFBundleDisplayName: MeowMSG Live Activity
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  MeowMSGBroadcast:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: BroadcastExtension
+        excludes:
+          - Info.plist
+      - path: Shared
+    entitlements:
+      path: Entitlements/MeowMSGBroadcast.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: MeowMSGBroadcast
+        PRODUCT_BUNDLE_IDENTIFIER: com.meowmsg.ios.broadcast
+        SKIP_INSTALL: YES
+    info:
+      path: BroadcastExtension/Info.plist

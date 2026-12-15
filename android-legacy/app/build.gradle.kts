@@ -10,8 +10,8 @@ android {
         applicationId = "com.meowmsg.lite"
         minSdk = 21
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0-android5-lite"
+        versionCode = 2
+        versionName = "1.0.2-android5-lite"
     }
 
     buildTypes {

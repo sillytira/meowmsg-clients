@@ -1,0 +1,71 @@
+name: Build MeowMSG Android 5+ Lite APK (Experimental)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-legacy/**'
+      - '.github/workflows/build-android5-apk.yml'
+
+jobs:
+  build-android5-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK 34
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Generate compact launcher icons from logo.jpg
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os
+          from PIL import Image
+          src = Image.open('client/public/logo.jpg').convert('RGBA')
+          sizes = {
+              'mipmap-mdpi': 48,
+              'mipmap-hdpi': 72,
+              'mipmap-xhdpi': 96,
+          }
+          for folder, sz in sizes.items():
+              out_dir = os.path.join('android-legacy/app/src/main/res', folder)
+              os.makedirs(out_dir, exist_ok=True)
+              resized = src.resize((sz, sz), Image.LANCZOS).quantize(colors=128)
+              resized.save(os.path.join(out_dir, 'ic_launcher.png'), optimize=True)
+          PY
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Android 5+ Lite Release APK
+        working-directory: android-legacy
+        run: gradle assembleRelease --no-daemon
+
+      - name: Stage MeowMSG-Android5-Lite.apk
+        run: |
+          mkdir -p dist-apk
+          cp android-legacy/app/build/outputs/apk/release/app-release.apk dist-apk/MeowMSG-Android5-Lite.apk
+          ls -lh dist-apk/MeowMSG-Android5-Lite.apk
+
+      - name: Upload MeowMSG-Android5-Lite.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowMSG-Android5-Lite-APK
+          path: dist-apk/MeowMSG-Android5-Lite.apk

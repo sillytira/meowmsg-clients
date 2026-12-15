@@ -1,0 +1,32 @@
+[package]
+name = "meowmsg-linux"
+version = "2.0.0"
+edition = "2021"
+description = "MeowMSG Native Linux Client (GTK4 + libadwaita + PipeWire + GStreamer WebRTC)"
+
+[dependencies]
+gtk4 = { version = "0.9", features = ["v4_10"] }
+libadwaita = { version = "0.7", features = ["v1_4"] }
+ashpd = { version = "0.9", default-features = false, features = ["tokio"] }
+gstreamer = "0.23"
+gstreamer-webrtc = "0.23"
+gstreamer-sdp = "0.23"
+ksni = "0.2"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust_socketio = { version = "0.6", features = ["async"] }
+futures-util = "0.3"
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8", "pem"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.33"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

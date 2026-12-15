@@ -1,0 +1,37 @@
+<Application
+    x:Class="MeowMSG.WinUI.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    RequestedTheme="Dark">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- MeowMSG Obsidian & Warm Amber Design Tokens -->
+            <Color x:Key="MeowVoidColor">#0E0F13</Color>
+            <Color x:Key="MeowSurfaceColor">#16171D</Color>
+            <Color x:Key="MeowElevatedColor">#1E2028</Color>
+            <Color x:Key="MeowBorderColor">#272935</Color>
+            <Color x:Key="MeowAccentColor">#FFB067</Color>
+            <Color x:Key="MeowAccentHoverColor">#FFC185</Color>
+            <Color x:Key="MeowTextPrimaryColor">#F4F4F6</Color>
+            <Color x:Key="MeowTextSecondaryColor">#9A9AA6</Color>
+            <Color x:Key="MeowSuccessColor">#34D399</Color>
+            <Color x:Key="MeowDangerColor">#F87171</Color>
+
+            <SolidColorBrush x:Key="MeowVoidBrush" Color="{StaticResource MeowVoidColor}" />
+            <SolidColorBrush x:Key="MeowSurfaceBrush" Color="{StaticResource MeowSurfaceColor}" />
+            <SolidColorBrush x:Key="MeowElevatedBrush" Color="{StaticResource MeowElevatedColor}" />
+            <SolidColorBrush x:Key="MeowBorderBrush" Color="{StaticResource MeowBorderColor}" />
+            <SolidColorBrush x:Key="MeowAccentBrush" Color="{StaticResource MeowAccentColor}" />
+            <SolidColorBrush x:Key="MeowAccentHoverBrush" Color="{StaticResource MeowAccentHoverColor}" />
+            <SolidColorBrush x:Key="MeowTextPrimaryBrush" Color="{StaticResource MeowTextPrimaryColor}" />
+            <SolidColorBrush x:Key="MeowTextSecondaryBrush" Color="{StaticResource MeowTextSecondaryColor}" />
+            <SolidColorBrush x:Key="MeowSuccessBrush" Color="{StaticResource MeowSuccessColor}" />
+            <SolidColorBrush x:Key="MeowDangerBrush" Color="{StaticResource MeowDangerColor}" />
+            <SolidColorBrush x:Key="SystemAccentColorBrush" Color="{StaticResource MeowAccentColor}" />
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

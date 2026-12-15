@@ -1,0 +1,126 @@
+<UserControl
+    x:Class="MeowMSG.WinUI.Controls.NotificationNotchControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    HorizontalAlignment="Center"
+    VerticalAlignment="Top">
+
+    <Border
+        x:Name="NotchShell"
+        MinWidth="240"
+        MaxWidth="480"
+        CornerRadius="18"
+        Background="#F016171D"
+        BorderBrush="#353848"
+        BorderThickness="1"
+        Padding="14,6"
+        Margin="0,4,0,0">
+        <StackPanel Spacing="8">
+            <!-- Idle / Compact Pill -->
+            <Grid x:Name="CompactRow" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Ellipse
+                    x:Name="StatusDot"
+                    Width="8"
+                    Height="8"
+                    Fill="#34D399"
+                    VerticalAlignment="Center" />
+
+                <TextBlock
+                    x:Name="CompactLabel"
+                    Grid.Column="1"
+                    Text="MeowMSG • E2EE Connected"
+                    Foreground="#F4F4F6"
+                    FontSize="12"
+                    FontWeight="SemiBold"
+                    VerticalAlignment="Center"
+                    TextTrimming="CharacterEllipsis" />
+
+                <TextBlock
+                    x:Name="CompactBadge"
+                    Grid.Column="2"
+                    Text="P-256"
+                    Foreground="#FFB067"
+                    FontSize="11"
+                    FontWeight="Bold"
+                    VerticalAlignment="Center" />
+            </Grid>
+
+            <!-- Expanded Notification Card -->
+            <StackPanel x:Name="ExpandedPanel" Visibility="Collapsed" Spacing="8">
+                <TextBlock
+                    x:Name="NotchBodyText"
+                    Text=""
+                    Foreground="#9A9AA6"
+                    FontSize="12"
+                    TextWrapping="Wrap"
+                    MaxLines="2" />
+
+                <Grid x:Name="ReplyBoxRow" Visibility="Collapsed" ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox
+                        x:Name="QuickReplyBox"
+                        PlaceholderText="Quick encrypted reply..."
+                        Background="#0E0F13"
+                        Foreground="#F4F4F6"
+                        BorderBrush="#272935"
+                        CornerRadius="10"
+                        FontSize="12"
+                        KeyDown="QuickReplyBox_KeyDown" />
+                    <Button
+                        Grid.Column="1"
+                        Content="Send"
+                        Click="SendReply_Click"
+                        Background="#FFB067"
+                        Foreground="#0E0F13"
+                        FontWeight="Bold"
+                        CornerRadius="10"
+                        Padding="12,5" />
+                </Grid>
+
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <Button
+                        x:Name="JoinBtn"
+                        Content="Join"
+                        Visibility="Collapsed"
+                        Click="JoinBtn_Click"
+                        Background="#34D399"
+                        Foreground="#0E0F13"
+                        FontWeight="Bold"
+                        CornerRadius="10"
+                        Padding="12,4"
+                        FontSize="12" />
+                    <Button
+                        x:Name="ReplyToggleBtn"
+                        Content="Reply"
+                        Visibility="Collapsed"
+                        Click="ReplyToggleBtn_Click"
+                        Background="#FFB067"
+                        Foreground="#0E0F13"
+                        FontWeight="Bold"
+                        CornerRadius="10"
+                        Padding="12,4"
+                        FontSize="12" />
+                    <Button
+                        x:Name="DismissBtn"
+                        Content="Dismiss"
+                        Click="DismissBtn_Click"
+                        Background="#1E2028"
+                        Foreground="#F4F4F6"
+                        BorderBrush="#272935"
+                        CornerRadius="10"
+                        Padding="12,4"
+                        FontSize="12" />
+                </StackPanel>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

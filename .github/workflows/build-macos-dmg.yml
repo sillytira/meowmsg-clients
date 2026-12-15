@@ -1,0 +1,80 @@
+name: Build MeowMSG macOS Liquid Glass DMG
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'macos/**'
+
+jobs:
+  build-macos-dmg:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode installed on runner (Xcode 26 SDK)
+        run: |
+          NEWEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$NEWEST_XCODE" ]; then
+            echo "Selecting $NEWEST_XCODE"
+            sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate macOS AppIcon asset catalog from logo.jpg
+        run: |
+          mkdir -p macos/Resources/Assets.xcassets/AppIcon.appiconset
+          sips -z 512 512 -s format png client/public/logo.jpg --out macos/Resources/Assets.xcassets/AppIcon.appiconset/icon-512.png
+          sips -z 1024 1024 -s format png client/public/logo.jpg --out macos/Resources/Assets.xcassets/AppIcon.appiconset/icon-512@2x.png
+          cat > macos/Resources/Assets.xcassets/Contents.json <<'EOF'
+          { "info": { "author": "xcode", "version": 1 } }
+          EOF
+          cat > macos/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
+          {
+            "images": [
+              { "filename": "icon-512.png", "idiom": "mac", "scale": "1x", "size": "512x512" },
+              { "filename": "icon-512@2x.png", "idiom": "mac", "scale": "2x", "size": "512x512" }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          EOF
+
+      - name: Generate Xcode project
+        working-directory: macos
+        run: xcodegen generate
+
+      - name: Resolve Swift Package dependencies
+        working-directory: macos
+        run: xcodebuild -resolvePackageDependencies -project MeowMSGMac.xcodeproj -scheme MeowMSG
+
+      - name: Build unsigned Universal/ARM64 macOS Release .app
+        working-directory: macos
+        run: |
+          xcodebuild \
+            -project MeowMSGMac.xcodeproj \
+            -scheme MeowMSG \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package MeowMSG-macOS.dmg
+        run: |
+          mkdir -p dist-macos/stage
+          cp -R macos/build/Build/Products/Release/MeowMSG.app dist-macos/stage/
+          ln -s /Applications dist-macos/stage/Applications
+          hdiutil create -volname "MeowMSG" -srcfolder dist-macos/stage -ov -format UDZO dist-macos/MeowMSG-macOS.dmg
+          ls -lh dist-macos/MeowMSG-macOS.dmg
+
+      - name: Upload MeowMSG-macOS.dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowMSG-macOS-LiquidGlass-DMG
+          path: dist-macos/MeowMSG-macOS.dmg

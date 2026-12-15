@@ -1,0 +1,73 @@
+name: Build MeowMSG Linux GTK4 AppImage
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/meowmsg-linux/**'
+      - '.github/workflows/build-linux-appimage.yml'
+
+jobs:
+  build-linux-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GTK4, libadwaita, GStreamer, PipeWire & DBus dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config desktop-file-utils \
+            libgtk-4-dev libadwaita-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+            libdbus-1-dev libpipewire-0.3-dev libssl-dev \
+            python3-pil wget
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build MeowMSG Native Linux GTK4 binary
+        working-directory: desktop/meowmsg-linux
+        run: cargo build --release
+
+      - name: Package AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps dist-linux
+          cp desktop/meowmsg-linux/target/release/meowmsg-linux AppDir/usr/bin/meowmsg-linux
+          chmod +x AppDir/usr/bin/meowmsg-linux
+
+          python3 - <<'PY'
+          from PIL import Image
+          img = Image.open('client/public/logo.jpg').convert('RGBA').resize((256, 256), Image.Resampling.LANCZOS)
+          img.save('AppDir/meowmsg.png')
+          img.save('AppDir/usr/share/icons/hicolor/256x256/apps/meowmsg.png')
+          PY
+
+          cat > AppDir/meowmsg.desktop <<'EOF'
+          [Desktop Entry]
+          Name=MeowMSG
+          Comment=MeowMSG Native Encrypted Messaging & PipeWire Voice/Video
+          Exec=meowmsg-linux
+          Icon=meowmsg
+          Type=Application
+          Categories=Network;InstantMessaging;
+          EOF
+
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/meowmsg-linux" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          wget -q -O appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir dist-linux/MeowMSG-Linux.AppImage
+          ls -lh dist-linux/MeowMSG-Linux.AppImage
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowMSG-Linux-GTK4-AppImage
+          path: dist-linux/MeowMSG-Linux.AppImage

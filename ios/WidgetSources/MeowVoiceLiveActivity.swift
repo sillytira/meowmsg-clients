@@ -5,8 +5,8 @@ import UIKit
 import WidgetKit
 
 private let meowAmber = Color(red: 1.0, green: 176.0 / 255.0, blue: 103.0 / 255.0)
-private let meowCharcoal = Color(red: 17.0 / 255.0, green: 17.0 / 255.0, blue: 20.0 / 255.0)
-private let meowSurface = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 34.0 / 255.0)
+private let meowObsidian = Color(red: 14.0 / 255.0, green: 15.0 / 255.0, blue: 19.0 / 255.0)
+private let meowSurface = Color(red: 22.0 / 255.0, green: 23.0 / 255.0, blue: 29.0 / 255.0)
 private let meowDanger = Color(red: 239.0 / 255.0, green: 68.0 / 255.0, blue: 68.0 / 255.0)
 
 @main
@@ -23,7 +23,7 @@ struct MeowVoiceLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MeowVoiceCallAttributes.self) { context in
             MeowLockScreenCallView(state: context.state)
-                .activityBackgroundTint(meowCharcoal)
+                .activityBackgroundTint(meowObsidian.opacity(0.92))
                 .activitySystemActionForegroundColor(meowAmber)
                 .widgetURL(URL(string: "meowmsg://voice-call"))
         } dynamicIsland: { context in
@@ -40,10 +40,21 @@ struct MeowVoiceLiveActivityWidget: Widget {
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundColor(.white)
                                 .lineLimit(1)
-                            Text(context.state.subtitle)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color.white.opacity(0.68))
-                                .lineLimit(1)
+                            HStack(spacing: 4) {
+                                if context.state.isScreenSharing {
+                                    Image(systemName: "rectangle.inset.filled.and.person.filled")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(meowAmber)
+                                    Text(context.state.resolutionLabel)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(meowAmber)
+                                } else {
+                                    Text(context.state.subtitle)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(Color.white.opacity(0.68))
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                     }
                     .padding(.leading, 4)
@@ -52,7 +63,7 @@ struct MeowVoiceLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(Color.green)
+                            .fill(context.state.isScreenSharing ? meowAmber : Color.green)
                             .frame(width: 7, height: 7)
                         Text(context.state.callStartDate, style: .timer)
                             .font(.system(size: 13, weight: .semibold).monospacedDigit())
@@ -63,15 +74,26 @@ struct MeowVoiceLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
-                    MeowCallControlsBar(muted: context.state.muted, deafened: context.state.deafened)
-                        .padding(.top, 6)
+                    MeowCallControlsBar(
+                        muted: context.state.muted,
+                        deafened: context.state.deafened,
+                        isScreenSharing: context.state.isScreenSharing
+                    )
+                    .padding(.top, 6)
                 }
             } compactLeading: {
-                MeowAvatarCircle(
-                    data: context.state.avatarThumbData,
-                    name: context.state.displayName,
-                    size: 22
-                )
+                ZStack(alignment: .bottomTrailing) {
+                    MeowAvatarCircle(
+                        data: context.state.avatarThumbData,
+                        name: context.state.displayName,
+                        size: 22
+                    )
+                    if context.state.isScreenSharing {
+                        Image(systemName: "record.circle.fill")
+                            .font(.system(size: 9))
+                            .foregroundColor(meowAmber)
+                    }
+                }
             } compactTrailing: {
                 Text(context.state.callStartDate, style: .timer)
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -103,15 +125,26 @@ private struct MeowLockScreenCallView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    Text(state.subtitle)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(Color.white.opacity(0.68))
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(state.subtitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(Color.white.opacity(0.68))
+                            .lineLimit(1)
+                        if state.isScreenSharing {
+                            Text("LIVE • \(state.resolutionLabel)")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(meowAmber)
+                                .clipShape(Capsule())
+                        }
+                    }
                 }
                 Spacer(minLength: 6)
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(Color.green)
+                        .fill(state.isScreenSharing ? meowAmber : Color.green)
                         .frame(width: 7, height: 7)
                     Text(state.callStartDate, style: .timer)
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
@@ -119,20 +152,34 @@ private struct MeowLockScreenCallView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(meowSurface)
+                .background(meowWidgetGlassPill())
                 .clipShape(Capsule())
             }
 
-            MeowCallControlsBar(muted: state.muted, deafened: state.deafened)
+            MeowCallControlsBar(
+                muted: state.muted,
+                deafened: state.deafened,
+                isScreenSharing: state.isScreenSharing
+            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private func meowWidgetGlassPill() -> some View {
+        if #available(iOS 26.0, *) {
+            Color.clear.glassEffect(.regular, in: .capsule)
+        } else {
+            meowSurface
+        }
     }
 }
 
 private struct MeowCallControlsBar: View {
     let muted: Bool
     let deafened: Bool
+    let isScreenSharing: Bool
 
     var body: some View {
         HStack(spacing: 10) {
@@ -145,7 +192,7 @@ private struct MeowCallControlsBar: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(muted ? .black : .white)
-                .background(muted ? meowAmber : meowSurface)
+                .background(pillBg(active: muted))
                 .clipShape(Capsule())
 
                 Button(intent: MeowVoiceActionIntent(action: "deafen")) {
@@ -156,11 +203,11 @@ private struct MeowCallControlsBar: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundColor(deafened ? .black : .white)
-                .background(deafened ? meowAmber : meowSurface)
+                .background(pillBg(active: deafened))
                 .clipShape(Capsule())
 
                 Button(intent: MeowVoiceActionIntent(action: "disconnect")) {
-                    Image(systemName: "phone.down.fill")
+                    Image(systemName: isScreenSharing ? "stop.fill" : "phone.down.fill")
                         .font(.system(size: 13, weight: .bold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
@@ -185,6 +232,17 @@ private struct MeowCallControlsBar: View {
                 .background(meowSurface)
                 .clipShape(Capsule())
             }
+        }
+    }
+
+    @ViewBuilder
+    private func pillBg(active: Bool) -> some View {
+        if active {
+            meowAmber
+        } else if #available(iOS 26.0, *) {
+            Color.clear.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            meowSurface
         }
     }
 }

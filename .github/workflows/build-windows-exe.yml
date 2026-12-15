@@ -1,0 +1,62 @@
+name: Build MeowMSG Windows 11 WinUI 3 EXE
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/meowmsg-win/**'
+      - 'desktop/meowmsg-rpc-tray/**'
+      - 'native-rust/**'
+      - '.github/workflows/build-windows-exe.yml'
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & generate MeowMSG Windows .ico
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build MeowMSG.ico from logo.jpg
+        shell: bash
+        run: |
+          python -m pip install --quiet pillow
+          python -c "from PIL import Image, ImageDraw; import os; os.makedirs('desktop/meowmsg-win/Assets', exist_ok=True); img = Image.open('client/public/logo.jpg').convert('RGBA'); s = min(img.size); left = (img.width - s)//2; top = (img.height - s)//2; img = img.crop((left, top, left + s, top + s)).resize((256, 256), Image.Resampling.LANCZOS); mask = Image.new('L', (256, 256), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, 255, 255), radius=48, fill=255); out = Image.new('RGBA', (256, 256), (0, 0, 0, 0)); out.paste(img, (0, 0), mask); out.save('desktop/meowmsg-win/Assets/meowmsg.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish MeowMSG Native WinUI 3 (win-x64)
+        working-directory: desktop/meowmsg-win
+        run: dotnet publish MeowMSG.WinUI.csproj -c Release -r win-x64 -p:Platform=x64 -o ../../dist-win/winui
+
+      - name: Install Rust stable toolchain (RPC Companion)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build MeowMSG RPC Tray Companion binary
+        working-directory: desktop/meowmsg-rpc-tray
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Stage Windows binaries
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item dist-win/winui/MeowMSG.exe dist-win/MeowMSG.exe
+          Copy-Item desktop/meowmsg-rpc-tray/target/x86_64-pc-windows-msvc/release/meowmsg-rpc-tray.exe dist-win/MeowMSG-RPC.exe
+          Get-Item dist-win/MeowMSG.exe, dist-win/MeowMSG-RPC.exe
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowMSG-Windows-WinUI3
+          path: |
+            dist-win/MeowMSG.exe
+            dist-win/MeowMSG-RPC.exe
+            dist-win/winui/**

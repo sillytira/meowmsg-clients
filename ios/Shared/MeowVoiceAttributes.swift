@@ -11,6 +11,8 @@ public struct MeowVoiceCallAttributes: ActivityAttributes {
         public var callStartDate: Date
         public var muted: Bool
         public var deafened: Bool
+        public var isScreenSharing: Bool
+        public var resolutionLabel: String
 
         public init(
             displayName: String,
@@ -18,7 +20,9 @@ public struct MeowVoiceCallAttributes: ActivityAttributes {
             avatarThumbData: Data? = nil,
             callStartDate: Date,
             muted: Bool,
-            deafened: Bool
+            deafened: Bool,
+            isScreenSharing: Bool = false,
+            resolutionLabel: String = "720p60"
         ) {
             self.displayName = displayName
             self.subtitle = subtitle
@@ -26,6 +30,8 @@ public struct MeowVoiceCallAttributes: ActivityAttributes {
             self.callStartDate = callStartDate
             self.muted = muted
             self.deafened = deafened
+            self.isScreenSharing = isScreenSharing
+            self.resolutionLabel = resolutionLabel
         }
     }
 

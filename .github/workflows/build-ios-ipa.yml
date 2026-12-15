@@ -1,0 +1,87 @@
+name: Build MeowMSG iOS Liquid Glass IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode installed on runner (Xcode 26 SDK)
+        run: |
+          NEWEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$NEWEST_XCODE" ]; then
+            echo "Selecting $NEWEST_XCODE"
+            sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate iOS AppIcon asset catalog from logo.jpg
+        run: |
+          mkdir -p ios/Resources/Assets.xcassets/AppIcon.appiconset
+          mkdir -p ios/Resources/Assets.xcassets/LaunchBackground.colorset
+          sips -z 1024 1024 -s format png client/public/logo.jpg --out ios/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          cat > ios/Resources/Assets.xcassets/Contents.json <<'EOF'
+          { "info": { "author": "xcode", "version": 1 } }
+          EOF
+          cat > ios/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
+          {
+            "images": [
+              { "filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          EOF
+          cat > ios/Resources/Assets.xcassets/LaunchBackground.colorset/Contents.json <<'EOF'
+          {
+            "colors": [
+              { "color": { "color-space": "srgb", "components": { "alpha": "1.000", "blue": "0.075", "green": "0.059", "red": "0.055" } }, "idiom": "universal" }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          EOF
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Resolve Swift Package dependencies
+        working-directory: ios
+        run: xcodebuild -resolvePackageDependencies -project MeowMSG.xcodeproj -scheme MeowMSG
+
+      - name: Build unsigned ARM64 iOS Release .app
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project MeowMSG.xcodeproj \
+            -scheme MeowMSG \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package sideload-ready MeowMSG-iOS.ipa (AltStore / SideStore / TrollStore)
+        run: |
+          mkdir -p dist-ipa/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/MeowMSG.app dist-ipa/Payload/
+          cd dist-ipa && zip -r -y MeowMSG-iOS.ipa Payload
+          ls -lh MeowMSG-iOS.ipa
+
+      - name: Upload MeowMSG-iOS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowMSG-iOS-LiquidGlass-IPA
+          path: dist-ipa/MeowMSG-iOS.ipa

@@ -1,0 +1,89 @@
+<ContentDialog
+    x:Class="MeowMSG.WinUI.Views.ShareScreenDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Share Your Screen • Windows.Graphics.Capture"
+    PrimaryButtonText="Go Live"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    Background="#16171D"
+    BorderBrush="#272935">
+
+    <StackPanel Width="520" Spacing="12">
+        <!-- Source Category Tabs -->
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <RadioButton
+                x:Name="TabApps"
+                GroupName="ShareTabs"
+                Content="Applications"
+                IsChecked="True"
+                Checked="Tab_Checked"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Center" />
+            <RadioButton
+                x:Name="TabDisplays"
+                Grid.Column="1"
+                GroupName="ShareTabs"
+                Content="Displays"
+                Checked="Tab_Checked"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Center" />
+            <RadioButton
+                x:Name="TabCaptureCards"
+                Grid.Column="2"
+                GroupName="ShareTabs"
+                Content="Capture Card"
+                Checked="Tab_Checked"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Center" />
+        </Grid>
+
+        <!-- Available Capture Targets -->
+        <Border Background="#0E0F13" BorderBrush="#272935" BorderThickness="1" CornerRadius="10" Height="220">
+            <ListView x:Name="SourceListView" SelectionMode="Single">
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Padding="6,4" Spacing="2">
+                            <TextBlock Text="{Binding Title}" Foreground="#F4F4F6" FontWeight="SemiBold" FontSize="13" />
+                            <TextBlock Text="{Binding Subtitle}" Foreground="#9A9AA6" FontSize="11" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </Border>
+
+        <!-- WASAPI Loopback & Hardware Encoder Settings -->
+        <Border Background="#1E2028" BorderBrush="#272935" BorderThickness="1" CornerRadius="10" Padding="12">
+            <StackPanel Spacing="10">
+                <ToggleSwitch
+                    x:Name="WasapiLoopbackToggle"
+                    Header="Share System Audio (WASAPI Loopback)"
+                    OnContent="Active • Excludes MeowMSG PID"
+                    OffContent="Muted"
+                    IsOn="True" />
+
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox
+                        x:Name="QualityPresetCombo"
+                        Header="Stream Quality &amp; Encoder"
+                        HorizontalAlignment="Stretch"
+                        SelectedIndex="0">
+                        <ComboBoxItem Content="1080p 60fps Hardware NVENC" Tag="1080p60" />
+                        <ComboBoxItem Content="1440p 60fps Hardware NVENC" Tag="1440p60" />
+                        <ComboBoxItem Content="720p 30fps Balanced" Tag="720p30" />
+                    </ComboBox>
+                </Grid>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</ContentDialog>

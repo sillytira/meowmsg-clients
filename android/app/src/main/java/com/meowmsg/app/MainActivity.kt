@@ -1,317 +1,425 @@
 package com.meowmsg.app
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
-import android.net.Uri
+import android.content.res.Configuration
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
-import android.webkit.JavascriptInterface
-import android.webkit.PermissionRequest
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.meowmsg.app.crypto.MeowE2EE
+import com.meowmsg.app.crypto.StoredIdentityBundle
+import com.meowmsg.app.model.*
+import com.meowmsg.app.net.LoginOutcome
+import com.meowmsg.app.net.MeowApiClient
+import com.meowmsg.app.net.MeowSocketService
+import com.meowmsg.app.rtc.MeowScreenShareService
+import com.meowmsg.app.rtc.MeowWebRtcManager
+import com.meowmsg.app.ui.*
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.concurrent.thread
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
-    companion object {
-        private const val FILE_CHOOSER_REQ = 4102
-        private const val PERM_REQ = 4103
-        private const val CHANNEL_ID = "meowmsg_messages"
+    private lateinit var apiClient: MeowApiClient
+    private lateinit var socketService: MeowSocketService
+    private lateinit var rtcManager: MeowWebRtcManager
 
-        init {
-            System.loadLibrary("meowmsg_core")
+    private val isAuthenticated = mutableStateOf(false)
+    private val isAuthLoading = mutableStateOf(false)
+    private val requires2fa = mutableStateOf(false)
+    private val authError = mutableStateOf<String?>(null)
+
+    private val servers = mutableStateOf<List<ServerSummary>>(emptyList())
+    private val selectedServerId = mutableStateOf<String?>(null)
+    private val channels = mutableStateOf<List<ChannelModel>>(emptyList())
+    private val dms = mutableStateOf<List<DmThreadSummary>>(emptyList())
+
+    private val activeKind = mutableStateOf<String?>(null)
+    private val activeId = mutableStateOf<String?>(null)
+    private val activeTitle = mutableStateOf("")
+    private val messages = mutableStateOf<List<MessageRecord>>(emptyList())
+
+    private val inVoiceStage = mutableStateOf(false)
+    private val voiceLabel = mutableStateOf("")
+    private val voicePeerCount = mutableStateOf(0)
+    private val voiceMuted = mutableStateOf(false)
+    private val voiceDeafened = mutableStateOf(false)
+    private val voiceScreenSharing = mutableStateOf(false)
+    private val inPipMode = mutableStateOf(false)
+    private val notchBanner = mutableStateOf<NotchBanner?>(null)
+
+    private var identityBundle: StoredIdentityBundle? = null
+
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val svcIntent = Intent(this, MeowScreenShareService::class.java).apply {
+                action = MeowScreenShareService.ACTION_START_SHARE
+                putExtra(MeowScreenShareService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(MeowScreenShareService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, svcIntent)
         }
     }
 
-    private external fun nativeOrigin(): String
-    private external fun nativeManifestUrl(): String
-    private external fun nativeUserAgent(): String
-    private external fun nativeCoreVersion(): String
+    private val socketListener = object : MeowSocketService.Listener {
+        override fun onMessageNew(raw: JSONObject) {
+            val parsed = apiClient.parseMessage(raw)
+            val resolved = decryptIfDm(parsed)
+            runOnUiThread {
+                val matches = (activeKind.value == "dm" && resolved.dmThreadId == activeId.value) ||
+                    (activeKind.value == "channel" && resolved.channelId == activeId.value)
+                if (matches) {
+                    messages.value = messages.value + resolved
+                } else if (!resolved.dmThreadId.isNullOrEmpty() && resolved.authorId != apiClient.currentUser?.id) {
+                    notchBanner.value = NotchBanner(
+                        title = resolved.authorDisplayName,
+                        body = resolved.displayText,
+                        badge = "DM • E2EE",
+                        targetKind = "dm",
+                        targetId = resolved.dmThreadId,
+                    )
+                }
+            }
+        }
 
-    private lateinit var webView: WebView
-    private lateinit var splashView: LinearLayout
-    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
-    private var splashHidden = false
-    private var knownWebBuild: String? = null
+        override fun onMentionNew(title: String, body: String, channelId: String) {
+            runOnUiThread {
+                notchBanner.value = NotchBanner(
+                    title = "$title mentioned you",
+                    body = body,
+                    badge = "@MENTION",
+                    targetKind = "channel",
+                    targetId = channelId,
+                )
+            }
+        }
 
-    @SuppressLint("SetJavaScriptEnabled")
+        override fun onIncomingCall(call: IncomingCallPrompt) {
+            runOnUiThread {
+                notchBanner.value = NotchBanner(
+                    title = "Incoming Call • ${call.callerName}",
+                    body = "Encrypted WebRTC Voice/Video Stage",
+                    badge = "CALL",
+                    targetKind = "dm",
+                    targetId = call.dmThreadId,
+                    callerUserId = call.callerUserId,
+                    isCall = true,
+                )
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.decorView.setBackgroundColor(Color.parseColor("#111114"))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.decorView.isForceDarkAllowed = false
-        }
-        window.statusBarColor = Color.parseColor("#111114")
-        window.navigationBarColor = Color.parseColor("#111114")
+        apiClient = MeowApiClient(this)
+        socketService = MeowSocketService()
+        rtcManager = MeowWebRtcManager(this, socketService)
+        MeowScreenShareService.activeRtcManager = rtcManager
+        socketService.addListener(socketListener)
 
-        ensureNotificationChannel()
-        requestRuntimePermissions()
-
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#111114"))
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#111114"))
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            alpha = 0f
-            scaleX = 0.985f
-            scaleY = 0.985f
-
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                mediaPlaybackRequiresUserGesture = false
-                allowFileAccess = true
-                allowContentAccess = true
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                userAgentString = "${userAgentString} ${nativeUserAgent()}"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    isAlgorithmicDarkeningAllowed = false
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    @Suppress("DEPRECATION")
-                    forceDark = WebSettings.FORCE_DARK_OFF
-                }
+        rtcManager.onStateChanged = {
+            runOnUiThread {
+                inVoiceStage.value = rtcManager.activeRoomId != null
+                voiceLabel.value = rtcManager.activeRoomLabel
+                voicePeerCount.value = rtcManager.peerCount()
+                voiceMuted.value = rtcManager.muted
+                voiceDeafened.value = rtcManager.deafened
+                voiceScreenSharing.value = rtcManager.screenSharing
             }
+        }
 
-            addJavascriptInterface(MeowJsBridge(), "MeowNative")
+        requestPermissionsIfNeeded()
+        tryRestoreSession()
 
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): Boolean {
-                    val uri = request?.url ?: return false
-                    val host = uri.host ?: return false
-                    if (host == "meow.tira.cat" || host.endsWith(".meow.tira.cat")) {
-                        return false
-                    }
-                    return try {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        true
-                    } catch (_: Exception) {
-                        false
-                    }
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    revealWebViewSmoothly()
-                }
-            }
-
-            webChromeClient = object : WebChromeClient() {
-                override fun onPermissionRequest(request: PermissionRequest?) {
-                    request?.let {
-                        runOnUiThread { it.grant(it.resources) }
-                    }
-                }
-
-                override fun onShowFileChooser(
-                    webView: WebView?,
-                    filePathCallback: ValueCallback<Array<Uri>>?,
-                    fileChooserParams: FileChooserParams?
-                ): Boolean {
-                    fileUploadCallback?.onReceiveValue(null)
-                    fileUploadCallback = filePathCallback
-                    return try {
-                        val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
+        setContent {
+            MeowTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MeowColors.Void),
+                ) {
+                    when {
+                        !isAuthenticated.value -> {
+                            AuthScreen(
+                                isLoading = isAuthLoading.value,
+                                requires2fa = requires2fa.value,
+                                errorMessage = authError.value,
+                                onLogin = ::performLogin,
+                            )
                         }
-                        startActivityForResult(intent, FILE_CHOOSER_REQ)
-                        true
-                    } catch (_: Exception) {
-                        fileUploadCallback = null
-                        false
+                        inVoiceStage.value -> {
+                            VoiceStageScreen(
+                                roomLabel = voiceLabel.value,
+                                peerCount = voicePeerCount.value,
+                                muted = voiceMuted.value,
+                                deafened = voiceDeafened.value,
+                                screenSharing = voiceScreenSharing.value,
+                                inPipMode = inPipMode.value,
+                                onToggleMute = { rtcManager.setMuted(!rtcManager.muted) },
+                                onToggleDeafen = { rtcManager.setDeafened(!rtcManager.deafened) },
+                                onToggleScreenShare = {
+                                    if (rtcManager.screenSharing) {
+                                        startService(
+                                            Intent(this@MainActivity, MeowScreenShareService::class.java).apply {
+                                                action = MeowScreenShareService.ACTION_STOP_SHARE
+                                            },
+                                        )
+                                    } else {
+                                        launchScreenSharePrompt()
+                                    }
+                                },
+                                onLeave = {
+                                    startService(
+                                        Intent(this@MainActivity, MeowScreenShareService::class.java).apply {
+                                            action = MeowScreenShareService.ACTION_STOP_SHARE
+                                        },
+                                    )
+                                    rtcManager.leaveRoom()
+                                },
+                            )
+                        }
+                        activeId.value != null -> {
+                            ChatScreen(
+                                title = activeTitle.value,
+                                isDm = activeKind.value == "dm",
+                                messages = messages.value,
+                                onBack = {
+                                    activeId.value = null
+                                    activeKind.value = null
+                                },
+                                onJoinVoice = {
+                                    val k = activeKind.value ?: return@ChatScreen
+                                    val id = activeId.value ?: return@ChatScreen
+                                    rtcManager.joinRoom("$k:$id", k, id, activeTitle.value)
+                                },
+                                onSendMessage = { text ->
+                                    val k = activeKind.value ?: return@ChatScreen
+                                    val id = activeId.value ?: return@ChatScreen
+                                    sendChatMessage(k, id, text)
+                                },
+                            )
+                        }
+                        else -> {
+                            ServerShellScreen(
+                                servers = servers.value,
+                                selectedServerId = selectedServerId.value,
+                                dms = dms.value,
+                                channels = channels.value,
+                                onSelectDms = { selectedServerId.value = null },
+                                onSelectServer = { srv ->
+                                    selectedServerId.value = srv.id
+                                    thread(start = true) {
+                                        val chs = apiClient.fetchServerChannels(srv.id)
+                                        runOnUiThread { channels.value = chs }
+                                    }
+                                },
+                                onOpenDm = { dm -> openConversation("dm", dm.id, "@ ${dm.name}") },
+                                onOpenChannel = { ch ->
+                                    if (ch.type == "voice") {
+                                        rtcManager.joinRoom("channel:${ch.id}", "channel", ch.id, ch.name)
+                                    } else {
+                                        openConversation("channel", ch.id, "# ${ch.name}")
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    // Top Notification Notch Overlay
+                    val banner = notchBanner.value
+                    AnimatedVisibility(
+                        visible = banner != null && !inPipMode.value,
+                        enter = expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp, start = 16.dp, end = 16.dp),
+                    ) {
+                        if (banner != null) {
+                            NotchBannerCard(
+                                banner = banner,
+                                onJoin = {
+                                    val caller = banner.callerUserId
+                                    val dmId = banner.targetId
+                                    if (!caller.isNullOrEmpty() && !dmId.isNullOrEmpty()) {
+                                        socketService.acceptCall(caller, dmId)
+                                        rtcManager.joinRoom("dm:$dmId", "dm", dmId, banner.title)
+                                    }
+                                    notchBanner.value = null
+                                },
+                                onDismiss = { notchBanner.value = null },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
 
-        splashView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#111114"))
-
-            val brandText = TextView(this@MainActivity).apply {
-                text = "MeowMSG"
-                textSize = 24f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor("#FFB067"))
-                gravity = Gravity.CENTER
-            }
-            val subText = TextView(this@MainActivity).apply {
-                text = "Encrypted Space"
-                textSize = 13f
-                setTextColor(Color.parseColor("#9A9AA6"))
-                gravity = Gravity.CENTER
-                setPadding(0, 12, 0, 0)
-            }
-            addView(brandText)
-            addView(subText)
-            scaleX = 0.94f
-            scaleY = 0.94f
-            animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(420)
-                .setInterpolator(OvershootInterpolator(1.1f))
-                .start()
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && rtcManager.isInCallOrSharing()) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
         }
-
-        root.addView(
-            webView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        root.addView(
-            splashView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-
-        setContentView(root)
-
-        val initialUrl = resolveIncomingUrl(intent?.dataString) ?: nativeOrigin()
-        webView.loadUrl(initialUrl)
-
-        startOtaManifestCheck()
     }
 
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        val url = resolveIncomingUrl(intent?.dataString) ?: return
-        webView.loadUrl(url)
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipMode.value = isInPictureInPictureMode
     }
 
-    private fun resolveIncomingUrl(raw: String?): String? {
-        val incoming = raw?.trim() ?: return null
-        if (incoming.startsWith("https://meow.tira.cat")) return incoming
-        if (incoming.startsWith("meowmsg://")) {
-            val rest = incoming.removePrefix("meowmsg://").trimStart('/')
-            if (rest.startsWith("invite/")) {
-                return "https://meow.tira.cat/$rest"
+    private fun launchScreenSharePrompt() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
+    private fun performLogin(identifier: String, password: String, totp: String?) {
+        isAuthLoading.value = true
+        authError.value = null
+        thread(start = true) {
+            val outcome = apiClient.login(identifier, password, totp)
+            runOnUiThread {
+                isAuthLoading.value = false
+                when (outcome) {
+                    is LoginOutcome.Authenticated -> onAuthenticated(outcome.user)
+                    is LoginOutcome.Requires2fa -> {
+                        requires2fa.value = true
+                        authError.value = outcome.message
+                    }
+                    is LoginOutcome.Error -> authError.value = outcome.message
+                }
             }
-            if (rest.isNotEmpty()) {
-                return "https://meow.tira.cat/$rest"
-            }
-            return nativeOrigin()
         }
-        return null
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == FILE_CHOOSER_REQ) {
-            val res = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-            fileUploadCallback?.onReceiveValue(res)
-            fileUploadCallback = null
-            return
-        }
-        super.onActivityResult(requestCode, resultCode, data)
-    }
-
-    @Deprecated("Deprecated in Android 13; kept for Android 7.0+ compatibility")
-    override fun onBackPressed() {
-        webView.evaluateJavascript(
-            "(function(){return !!(window.__meowHandleAndroidBack && window.__meowHandleAndroidBack());})();"
-        ) { handled ->
-            if (handled == "true") {
-                return@evaluateJavascript
+    private fun tryRestoreSession() {
+        if (apiClient.sessionToken.isNullOrEmpty()) return
+        thread(start = true) {
+            val me = apiClient.fetchMe()
+            if (me != null) {
+                runOnUiThread { onAuthenticated(me) }
             }
-            if (webView.canGoBack()) {
-                webView.goBack()
+        }
+    }
+
+    private fun onAuthenticated(user: AuthUser) {
+        isAuthenticated.value = true
+        thread(start = true) {
+            val id = MeowE2EE.ensureLocalIdentity(this, user.id)
+            identityBundle = id
+            apiClient.publishE2eeKeys(id.ecdhPublicSpkiB64, id.ecdsaPublicSpkiB64, id.fingerprint)
+            rtcManager.setIceServers(apiClient.fetchIceServers())
+            apiClient.sessionToken?.let { socketService.connect(it) }
+
+            val srvs = apiClient.fetchServers()
+            val dmList = apiClient.fetchDms()
+            runOnUiThread {
+                servers.value = srvs
+                dms.value = dmList
+            }
+        }
+    }
+
+    private fun openConversation(kind: String, id: String, title: String) {
+        activeKind.value = kind
+        activeId.value = id
+        activeTitle.value = title
+        socketService.joinRoom(kind, id)
+        thread(start = true) {
+            val rawMsgs = apiClient.fetchMessages(kind, id)
+            val resolved = rawMsgs.map { decryptIfDm(it) }
+            runOnUiThread { messages.value = resolved }
+        }
+    }
+
+    private fun sendChatMessage(kind: String, id: String, plaintext: String) {
+        thread(start = true) {
+            if (kind == "dm") {
+                val bundle = identityBundle
+                val dm = dms.value.firstOrNull { it.id == id }
+                val peerPub = dm?.peer?.e2eePublicKey
+                if (bundle != null && !dm?.isGroup!! && !peerPub.isNullOrEmpty()) {
+                    val env = MeowE2EE.encryptDirectMessage(bundle, peerPub, id, plaintext)
+                    apiClient.sendDmMessage(
+                        dmId = id,
+                        content = "",
+                        isEncrypted = true,
+                        ciphertext = env.ciphertext,
+                        iv = env.iv,
+                        signature = env.signature,
+                        fingerprint = env.senderKeyFingerprint,
+                    )
+                    return@thread
+                }
+                apiClient.sendDmMessage(id, plaintext)
             } else {
-                @Suppress("DEPRECATION")
-                super.onBackPressed()
+                apiClient.sendChannelMessage(id, plaintext)
             }
         }
     }
 
-    private fun revealWebViewSmoothly() {
-        if (splashHidden) return
-        splashHidden = true
-
-        webView.animate()
-            .alpha(1f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(320)
-            .setInterpolator(DecelerateInterpolator())
-            .start()
-
-        splashView.animate()
-            .alpha(0f)
-            .scaleX(1.04f)
-            .scaleY(1.04f)
-            .setDuration(260)
-            .withEndAction {
-                splashView.visibility = View.GONE
-            }
-            .start()
-    }
-
-    private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "MeowMSG Messages",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Direct messages, mentions, and calls"
-                enableVibration(true)
-            }
-            nm.createNotificationChannel(channel)
+    private fun decryptIfDm(msg: MessageRecord): MessageRecord {
+        if (!msg.isEncrypted || msg.ciphertext.isNullOrEmpty() || msg.iv.isNullOrEmpty() || msg.dmThreadId.isNullOrEmpty()) {
+            return msg.copy(displayText = msg.content)
+        }
+        val bundle = identityBundle ?: return msg.copy(displayText = "[Encrypted]")
+        val dm = dms.value.firstOrNull { it.id == msg.dmThreadId }
+        val peerPub = dm?.peer?.e2eePublicKey ?: return msg.copy(displayText = "[Encrypted]")
+        return try {
+            val (pt, sigOk) = MeowE2EE.decryptDirectMessage(
+                identity = bundle,
+                peerPubSpkiB64 = peerPub,
+                dmThreadId = msg.dmThreadId,
+                ciphertextB64 = msg.ciphertext,
+                ivB64 = msg.iv,
+                signatureB64 = msg.signature,
+                authorSigningPubKey = msg.authorSigningPubKey ?: dm.peer.e2eeSigningPublicKey,
+            )
+            msg.copy(displayText = pt, e2eeStatus = if (sigOk) "E2EE Verified" else "E2EE")
+        } catch (_: Exception) {
+            msg.copy(displayText = "[Encrypted message — key mismatch]", e2eeStatus = "E2EE Locked")
         }
     }
 
-    private fun requestRuntimePermissions() {
+    private fun requestPermissionsIfNeeded() {
         val needed = mutableListOf<String>()
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.CAMERA)
-        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.CAMERA)
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -319,128 +427,58 @@ class MainActivity : Activity() {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         if (needed.isNotEmpty()) {
-            requestPermissions(needed.toTypedArray(), PERM_REQ)
+            requestPermissions(needed.toTypedArray(), 4103)
         }
     }
 
-    private fun startOtaManifestCheck() {
-        thread(start = true) {
-            try {
-                Thread.sleep(2500)
-                val conn = (URL(nativeManifestUrl()).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                }
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    val remoteBuild = json.optString("webBuild", "")
-                    if (remoteBuild.isNotEmpty()) {
-                        if (knownWebBuild == null) {
-                            knownWebBuild = remoteBuild
-                        } else if (knownWebBuild != remoteBuild) {
-                            knownWebBuild = remoteBuild
-                            runOnUiThread { webView.reload() }
-                        }
-                    }
-                }
-                conn.disconnect()
-            } catch (_: Exception) {
-            }
-        }
+    override fun onDestroy() {
+        socketService.removeListener(socketListener)
+        super.onDestroy()
     }
+}
 
-    inner class MeowJsBridge {
-        @JavascriptInterface
-        fun isNativeApp(): Boolean = true
-
-        @JavascriptInterface
-        fun getAppVersion(): String = nativeCoreVersion()
-
-        @JavascriptInterface
-        fun getNotificationPermission(): String {
-            return if (Build.VERSION.SDK_INT >= 33) {
-                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                    "granted"
-                } else {
-                    "default"
+@Composable
+private fun NotchBannerCard(
+    banner: NotchBanner,
+    onJoin: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MeowColors.Surface.copy(alpha = 0.96f), RoundedCornerShape(18.dp))
+            .border(1.dp, MeowColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(banner.title, color = MeowColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(banner.badge, color = MeowColors.Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        }
+        Text(banner.body, color = MeowColors.TextSecondary, fontSize = 12.sp, maxLines = 2)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (banner.isCall) {
+                Button(
+                    onClick = onJoin,
+                    colors = ButtonDefaults.buttonColors(containerColor = MeowColors.Success, contentColor = MeowColors.Void),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Text("Join", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-            } else {
-                "granted"
+                Spacer(modifier = Modifier.width(8.dp))
             }
-        }
-
-        @JavascriptInterface
-        fun requestNotificationPermission(): String {
-            ensureNotificationChannel()
-            if (Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                runOnUiThread {
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_REQ)
-                }
+            TextButton(onClick = onDismiss) {
+                Text("Dismiss", color = MeowColors.TextSecondary, fontSize = 12.sp)
             }
-            return getNotificationPermission()
-        }
-
-        @JavascriptInterface
-        fun haptic(kind: String?) {
-            val ms = when (kind) {
-                "medium" -> 18L
-                "success" -> 22L
-                "error" -> 35L
-                else -> 10L
-            }
-            @Suppress("DEPRECATION")
-            val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(ms)
-            }
-        }
-
-        @JavascriptInterface
-        fun notify(title: String?, body: String?, tag: String?) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val openIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            val pi = PendingIntent.getActivity(this@MainActivity, 0, openIntent, flags)
-
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this@MainActivity, CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION")
-                Notification.Builder(this@MainActivity)
-            }
-            val notif = builder
-                .setSmallIcon(R.drawable.ic_meow_notif)
-                .setContentTitle(title?.ifBlank { "MeowMSG" } ?: "MeowMSG")
-                .setContentText(body ?: "")
-                .setAutoCancel(true)
-                .setContentIntent(pi)
-                .build()
-
-            val id = (tag ?: "meow").hashCode()
-            nm.notify(id, notif)
-        }
-
-        @JavascriptInterface
-        fun shareText(title: String?, text: String?) {
-            val payload = text?.takeIf { it.isNotBlank() } ?: return
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, title ?: "MeowMSG")
-                putExtra(Intent.EXTRA_TEXT, payload)
-            }
-            startActivity(Intent.createChooser(shareIntent, title ?: "Share via MeowMSG"))
         }
     }
 }
