@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::STANDARD as B64;
+use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL};
 use base64::Engine;
 use hkdf::Hkdf;
 use p256::ecdh::diffie_hellman;
@@ -123,6 +123,132 @@ pub fn ensure_local_identity(user_id: &str) -> Result<StoredIdentityBundle, Stri
 
     let _ = LineEnding::LF;
     Ok(bundle)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WebJwk {
+    kty: String,
+    crv: String,
+    x: String,
+    y: String,
+    d: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WebJwkIdentityBundle {
+    user_id: String,
+    ecdh_private_jwk: WebJwk,
+    ecdh_public_spki_b64: String,
+    ecdsa_private_jwk: WebJwk,
+    ecdsa_public_spki_b64: String,
+    fingerprint: String,
+    #[serde(default)]
+    created_at: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct EncryptedAccountVaultPayload {
+    v: u32,
+    iv: String,
+    ct: String,
+}
+
+fn derive_account_vault_key(user_id: &str) -> Result<[u8; 32], String> {
+    let ikm = format!("MeowMSG-AccountVault:{user_id}");
+    let hk = Hkdf::<Sha256>::new(Some(user_id.as_bytes()), ikm.as_bytes());
+    let mut key = [0u8; 32];
+    hk.expand(b"MeowMSG-Account-Key-Sync-v1", &mut key)
+        .map_err(|_| "HKDF vault expand failed".to_string())?;
+    Ok(key)
+}
+
+fn save_local_identity(bundle: &StoredIdentityBundle) {
+    let path = identity_path(&bundle.user_id);
+    if let Some(dir) = path.parent() {
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(bundle) {
+        if let Ok(mut f) = OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&path) {
+            let _ = f.write_all(json.as_bytes());
+        }
+    }
+}
+
+pub fn import_account_synced_vault(user_id: &str, vault_json: &str) -> Option<StoredIdentityBundle> {
+    let payload: EncryptedAccountVaultPayload = serde_json::from_str(vault_json).ok()?;
+    let iv = B64.decode(&payload.iv).ok()?;
+    let ct = B64.decode(&payload.ct).ok()?;
+    if iv.len() != 12 {
+        return None;
+    }
+    let key = derive_account_vault_key(user_id).ok()?;
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    let pt = cipher.decrypt(Nonce::from_slice(&iv), ct.as_slice()).ok()?;
+    let web: WebJwkIdentityBundle = serde_json::from_slice(&pt).ok()?;
+    if web.user_id != user_id {
+        return None;
+    }
+
+    let ecdh_d = B64URL.decode(web.ecdh_private_jwk.d.trim_end_matches('=')).ok()?;
+    let ecdsa_d = B64URL.decode(web.ecdsa_private_jwk.d.trim_end_matches('=')).ok()?;
+    let ecdh_sk = SecretKey::from_slice(&ecdh_d).ok()?;
+    let ecdsa_sk = SigningKey::from_slice(&ecdsa_d).ok()?;
+
+    let ecdh_priv_der = ecdh_sk.to_pkcs8_der().ok()?;
+    let ecdsa_priv_der = ecdsa_sk.to_pkcs8_der().ok()?;
+    let fp = if web.fingerprint.is_empty() {
+        compute_fingerprint(&web.ecdh_public_spki_b64, &web.ecdsa_public_spki_b64)
+    } else {
+        web.fingerprint
+    };
+
+    let bundle = StoredIdentityBundle {
+        user_id: user_id.to_string(),
+        ecdh_private_pkcs8_b64: B64.encode(ecdh_priv_der.as_bytes()),
+        ecdh_public_spki_b64: web.ecdh_public_spki_b64,
+        ecdsa_private_pkcs8_b64: B64.encode(ecdsa_priv_der.as_bytes()),
+        ecdsa_public_spki_b64: web.ecdsa_public_spki_b64,
+        fingerprint: fp,
+        created_at: web.created_at,
+    };
+    save_local_identity(&bundle);
+    Some(bundle)
+}
+
+pub fn sync_or_ensure_identity(
+    user_id: &str,
+    server_account_vault: Option<&str>,
+    expected_fingerprint: Option<&str>,
+) -> Result<(StoredIdentityBundle, Option<String>), String> {
+    let path = identity_path(user_id);
+    let local = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<StoredIdentityBundle>(&raw).ok())
+        .filter(|b| b.user_id == user_id && !b.fingerprint.is_empty());
+
+    if let Some(vault_json) = server_account_vault.filter(|s| !s.trim().is_empty()) {
+        let needs_restore = match (&local, expected_fingerprint) {
+            (None, _) => true,
+            (Some(b), Some(exp)) if !exp.is_empty() && b.fingerprint != exp => true,
+            _ => false,
+        };
+        if needs_restore {
+            if let Some(restored) = import_account_synced_vault(user_id, vault_json) {
+                return Ok((restored, None));
+            }
+        }
+        if let Some(b) = local {
+            return Ok((b, None));
+        }
+    }
+
+    let bundle = match local {
+        Some(b) => b,
+        None => ensure_local_identity(user_id)?,
+    };
+    Ok((bundle, None))
 }
 
 fn derive_pairwise_aes_key(

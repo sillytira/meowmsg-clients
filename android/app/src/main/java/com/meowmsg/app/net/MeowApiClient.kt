@@ -6,6 +6,7 @@ import androidx.security.crypto.MasterKey
 import com.meowmsg.app.model.AuthUser
 import com.meowmsg.app.model.ChannelModel
 import com.meowmsg.app.model.DmThreadSummary
+import com.meowmsg.app.model.MessageAttachment
 import com.meowmsg.app.model.MessageRecord
 import com.meowmsg.app.model.ServerSummary
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,6 +29,12 @@ class MeowApiClient(context: Context) {
         const val ORIGIN = "https://meow.tira.cat"
         const val USER_AGENT = "MeowMSGAndroid/2.0.0-compose"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        fun resolveUrl(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            if (raw.startsWith("http://") || raw.startsWith("https://")) return raw
+            return if (raw.startsWith("/")) "$ORIGIN$raw" else "$ORIGIN/$raw"
+        }
     }
 
     private val prefs = EncryptedSharedPreferences.create(
@@ -56,12 +63,28 @@ class MeowApiClient(context: Context) {
         prefs.edit().putString("session_token", token).apply()
     }
 
+    fun clearSession() {
+        try {
+            if (!sessionToken.isNullOrEmpty()) {
+                val req = reqBuilder("/auth/logout")
+                    .post("{}".toRequestBody(JSON_MEDIA))
+                    .build()
+                http.newCall(req).execute().close()
+            }
+        } catch (_: Exception) {
+        }
+        sessionToken = null
+        currentUser = null
+        prefs.edit().remove("session_token").apply()
+    }
+
     private fun reqBuilder(path: String): Request.Builder {
         val b = Request.Builder()
             .url("$ORIGIN/api$path")
             .header("User-Agent", USER_AGENT)
             .header("Origin", ORIGIN)
-            .header("x-meow-client", "android-compose")
+            .header("X-Meow-Native-Auth", "1")
+            .header("X-Meow-Client", "native-android")
         sessionToken?.let { tok ->
             b.header("Authorization", "Bearer $tok")
             b.header("Cookie", "meowmsg_sid=$tok")
@@ -100,6 +123,52 @@ class MeowApiClient(context: Context) {
         }
     }
 
+    fun requestPasskeyLoginOptions(): JSONObject? {
+        return try {
+            val req = reqBuilder("/auth/webauthn/login/options")
+                .post("{}".toRequestBody(JSON_MEDIA))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                JSONObject(resp.body?.string().orEmpty())
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun verifyPasskeyLogin(challengeId: String, authResponseJson: String): LoginOutcome {
+        return try {
+            val cred = JSONObject(authResponseJson)
+            val respObj = cred.optJSONObject("response") ?: JSONObject()
+            val body = JSONObject().apply {
+                put("challengeId", challengeId)
+                put("credentialId", cred.optString("id", ""))
+                put("clientDataJSON", respObj.optString("clientDataJSON", ""))
+                put("authenticatorData", respObj.optString("authenticatorData", ""))
+                put("signature", respObj.optString("signature", ""))
+                put("returnToken", true)
+            }
+            val req = reqBuilder("/auth/webauthn/login/verify")
+                .post(body.toString().toRequestBody(JSON_MEDIA))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = JSONObject(raw.ifEmpty { "{}" })
+                if (!resp.isSuccessful) {
+                    return LoginOutcome.Error(json.optString("error", "Passkey login failed (${resp.code})"))
+                }
+                val user = parseUser(json.getJSONObject("user"))
+                val tok = json.optString("sessionToken", "")
+                if (tok.isNotEmpty()) saveSessionToken(tok)
+                currentUser = user
+                LoginOutcome.Authenticated(user, tok)
+            }
+        } catch (e: Exception) {
+            LoginOutcome.Error(e.message ?: "Passkey verification failed")
+        }
+    }
+
     fun fetchMe(): AuthUser? {
         if (sessionToken.isNullOrEmpty()) return null
         return try {
@@ -110,6 +179,19 @@ class MeowApiClient(context: Context) {
                 val u = parseUser(json.getJSONObject("user"))
                 currentUser = u
                 u
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun fetchE2eeBackup(): String? {
+        return try {
+            val req = reqBuilder("/users/me/e2ee-backup").get().build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                json.optString("accountVault", "").ifEmpty { null }
             }
         } catch (_: Exception) {
             null
@@ -151,12 +233,20 @@ class MeowApiClient(context: Context) {
         return out
     }
 
-    fun publishE2eeKeys(ecdhPubB64: String, ecdsaPubB64: String, fingerprint: String) {
+    fun publishE2eeKeys(
+        ecdhPubB64: String,
+        ecdsaPubB64: String,
+        fingerprint: String,
+        accountVault: String? = null,
+    ) {
         try {
             val body = JSONObject().apply {
-                put("e2eePublicKey", ecdhPubB64)
-                put("e2eeSigningPublicKey", ecdsaPubB64)
-                put("e2eeKeyFingerprint", fingerprint)
+                put("publicKey", ecdhPubB64)
+                put("signingPublicKey", ecdsaPubB64)
+                put("fingerprint", fingerprint)
+                if (!accountVault.isNullOrBlank()) {
+                    put("accountVault", accountVault)
+                }
             }
             val req = reqBuilder("/users/me/e2ee-keys")
                 .post(body.toString().toRequestBody(JSON_MEDIA))
@@ -177,6 +267,7 @@ class MeowApiClient(context: Context) {
                     ServerSummary(
                         id = o.getString("id"),
                         name = o.getString("name"),
+                        iconUrl = resolveUrl(o.optString("iconUrl", "").ifEmpty { null }),
                         memberCount = o.optInt("memberCount", 0),
                     )
                 }
@@ -219,12 +310,16 @@ class MeowApiClient(context: Context) {
                 (0 until arr.length()).map { i ->
                     val d = arr.getJSONObject(i)
                     val peerObj = d.optJSONObject("peer")
+                    val peer = peerObj?.let { parseUser(it) }
                     DmThreadSummary(
                         id = d.getString("id"),
-                        name = d.optString("name", "Direct Message"),
+                        name = d.optString("name", peer?.displayName ?: "Direct Message"),
                         isGroup = d.optBoolean("isGroup", false),
-                        peer = peerObj?.let { parseUser(it) },
+                        iconUrl = resolveUrl(d.optString("iconUrl", "").ifEmpty { null }) ?: peer?.avatarUrl,
+                        peer = peer,
                         isPeerVerified = d.optBoolean("isPeerVerified", false),
+                        lastMessageAt = d.optLong("lastMessageAt", 0L),
+                        unreadCount = d.optInt("unreadCount", 0),
                     )
                 }
             }
@@ -295,19 +390,38 @@ class MeowApiClient(context: Context) {
         discriminator = o.optString("discriminator", "0000"),
         handle = o.optString("handle", ""),
         displayName = o.optString("displayName", o.optString("username", "User")),
+        avatarUrl = resolveUrl(o.optString("avatarUrl", "").ifEmpty { null }),
+        presence = o.optString("presence", "online"),
+        customStatus = o.optString("customStatus", ""),
         e2eePublicKey = o.optString("e2eePublicKey", "").ifEmpty { null },
         e2eeSigningPublicKey = o.optString("e2eeSigningPublicKey", "").ifEmpty { null },
         e2eeKeyFingerprint = o.optString("e2eeKeyFingerprint", "").ifEmpty { null },
+        e2eeAccountVault = o.optString("e2eeAccountVault", "").ifEmpty { null },
     )
 
     fun parseMessage(o: JSONObject): MessageRecord {
         val author = o.optJSONObject("author")
+        val reply = o.optJSONObject("replyPreview")
+        val attachArr = o.optJSONArray("attachments") ?: JSONArray()
+        val attachments = (0 until attachArr.length()).mapNotNull { i ->
+            val a = attachArr.optJSONObject(i) ?: return@mapNotNull null
+            val resolved = resolveUrl(a.optString("url", "")) ?: return@mapNotNull null
+            MessageAttachment(
+                id = a.optString("id", "$i"),
+                filename = a.optString("filename", "attachment"),
+                mimeType = a.optString("mimeType", "application/octet-stream"),
+                sizeBytes = a.optLong("sizeBytes", 0L),
+                url = resolved,
+            )
+        }
         return MessageRecord(
             id = o.optString("id", ""),
             channelId = o.optString("channelId", "").ifEmpty { null },
             dmThreadId = o.optString("dmThreadId", "").ifEmpty { null },
             authorId = o.optString("authorId", ""),
             authorDisplayName = author?.optString("displayName", "User") ?: "User",
+            authorUsername = author?.optString("username", "") ?: "",
+            authorAvatarUrl = resolveUrl(author?.optString("avatarUrl", "")?.ifEmpty { null }),
             authorSigningPubKey = author?.optString("e2eeSigningPublicKey", "")?.ifEmpty { null },
             content = o.optString("content", ""),
             isEncrypted = o.optBoolean("isEncrypted", false),
@@ -316,6 +430,9 @@ class MeowApiClient(context: Context) {
             signature = o.optString("signature", "").ifEmpty { null },
             senderKeyFingerprint = o.optString("senderKeyFingerprint", "").ifEmpty { null },
             createdAt = o.optLong("createdAt", 0L),
+            attachments = attachments,
+            replyPreviewAuthor = reply?.optString("authorName", "")?.ifEmpty { null },
+            replyPreviewContent = reply?.optString("content", "")?.ifEmpty { null },
         )
     }
 }

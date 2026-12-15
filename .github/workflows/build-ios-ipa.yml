@@ -80,6 +80,25 @@ jobs:
           cd dist-ipa && zip -r -y MeowMSG-iOS.ipa Payload
           ls -lh MeowMSG-iOS.ipa
 
+      - name: Verify IPA Info.plists and App Extensions
+        run: |
+          python3 - <<'PY'
+          import zipfile, plistlib
+          with zipfile.ZipFile('dist-ipa/MeowMSG-iOS.ipa') as z:
+              app = plistlib.loads(z.read('Payload/MeowMSG.app/Info.plist'))
+              wid = plistlib.loads(z.read('Payload/MeowMSG.app/PlugIns/MeowMSGWidget.appex/Info.plist'))
+              brd = plistlib.loads(z.read('Payload/MeowMSG.app/PlugIns/MeowMSGBroadcast.appex/Info.plist'))
+              assert app['CFBundleShortVersionString'] == '2.0.0', app
+              assert wid['CFBundleShortVersionString'] == '2.0.0', wid
+              assert brd['CFBundleShortVersionString'] == '2.0.0', brd
+              assert wid.get('NSExtension', {}).get('NSExtensionPointIdentifier') == 'com.apple.widgetkit-extension', wid
+              bext = brd.get('NSExtension', {})
+              assert bext.get('NSExtensionPointIdentifier') == 'com.apple.broadcast-services-upload', brd
+              assert str(bext.get('NSExtensionPrincipalClass', '')).endswith('.SampleHandler'), brd
+              assert bext.get('RPBroadcastProcessMode') == 'RPBroadcastProcessModeSampleBuffer', brd
+              print('IPA verification passed: App, Widget, and Broadcast Info.plists are valid!')
+          PY
+
       - name: Upload MeowMSG-iOS.ipa artifact
         uses: actions/upload-artifact@v4
         with:

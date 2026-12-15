@@ -11,8 +11,8 @@ android {
         applicationId = "com.meowmsg.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "2.0.0-compose-native"
+        versionCode = 4
+        versionName = "2.0.1-compose-native"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -66,4 +66,7 @@ dependencies {
     }
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
 }

@@ -16,6 +16,7 @@ public sealed class AuthUser
     [JsonPropertyName("e2eePublicKey")] public string? E2eePublicKey { get; set; }
     [JsonPropertyName("e2eeSigningPublicKey")] public string? E2eeSigningPublicKey { get; set; }
     [JsonPropertyName("e2eeKeyFingerprint")] public string? E2eeKeyFingerprint { get; set; }
+    [JsonPropertyName("e2eeAccountVault")] public string? E2eeAccountVault { get; set; }
 }
 
 public sealed class ServerSummary

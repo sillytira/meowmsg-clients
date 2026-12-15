@@ -5,12 +5,18 @@ import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import org.json.JSONObject
+import java.math.BigInteger
+import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.Signature
+import java.security.interfaces.ECPrivateKey
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPrivateKeySpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
@@ -27,6 +33,11 @@ data class StoredIdentityBundle(
     val ecdsaPublicSpkiB64: String,
     val fingerprint: String,
     val createdAt: Long,
+)
+
+data class IdentitySyncResult(
+    val bundle: StoredIdentityBundle,
+    val accountVaultToUpload: String?,
 )
 
 data class EncryptedEnvelope(
@@ -57,32 +68,105 @@ object MeowE2EE {
     private fun b64Encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
     private fun b64Decode(str: String): ByteArray = Base64.decode(str, Base64.DEFAULT)
 
+    private fun b64UrlEncode(bytes: ByteArray): String =
+        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    private fun b64UrlDecode(str: String): ByteArray {
+        var clean = str.replace('-', '+').replace('_', '/')
+        val rem = clean.length % 4
+        if (rem > 0) clean += "=".repeat(4 - rem)
+        return Base64.decode(clean, Base64.DEFAULT)
+    }
+
+    private fun p256Spec(): ECParameterSpec {
+        val params = AlgorithmParameters.getInstance("EC")
+        params.init(ECGenParameterSpec("secp256r1"))
+        return params.getParameterSpec(ECParameterSpec::class.java)
+    }
+
+    private fun toFixed32(value: BigInteger): ByteArray {
+        val raw = value.toByteArray()
+        val out = ByteArray(32)
+        if (raw.size >= 32) {
+            System.arraycopy(raw, raw.size - 32, out, 0, 32)
+        } else {
+            System.arraycopy(raw, 0, out, 32 - raw.size, raw.size)
+        }
+        return out
+    }
+
+    private fun jwkPrivateDToPkcs8B64(dB64Url: String): String {
+        val dBytes = b64UrlDecode(dB64Url)
+        val spec = ECPrivateKeySpec(BigInteger(1, dBytes), p256Spec())
+        val privKey = KeyFactory.getInstance("EC").generatePrivate(spec)
+        return b64Encode(privKey.encoded)
+    }
+
+    private fun buildWebJwk(privPkcs8B64: String, pubSpkiB64: String): JSONObject {
+        val kf = KeyFactory.getInstance("EC")
+        val priv = kf.generatePrivate(PKCS8EncodedKeySpec(b64Decode(privPkcs8B64))) as ECPrivateKey
+        val pub = kf.generatePublic(X509EncodedKeySpec(b64Decode(pubSpkiB64))) as ECPublicKey
+        return JSONObject().apply {
+            put("kty", "EC")
+            put("crv", "P-256")
+            put("x", b64UrlEncode(toFixed32(pub.w.affineX)))
+            put("y", b64UrlEncode(toFixed32(pub.w.affineY)))
+            put("d", b64UrlEncode(toFixed32(priv.s)))
+        }
+    }
+
     fun computeFingerprint(ecdhPubSpkiB64: String, ecdsaPubSpkiB64: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$ecdhPubSpkiB64|$ecdsaPubSpkiB64".toByteArray(Charsets.UTF_8))
         return digest.take(16).joinToString(":") { "%02X".format(it) }
     }
 
-    fun ensureLocalIdentity(context: Context, userId: String): StoredIdentityBundle {
+    private fun encryptedPrefs(context: Context) = EncryptedSharedPreferences.create(
+        context,
+        "meowmsg_e2ee_vault",
+        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    )
+
+    fun loadLocalIdentity(context: Context, userId: String): StoredIdentityBundle? {
         val prefs = encryptedPrefs(context)
-        val raw = prefs.getString("e2ee_$userId", null)
-        if (!raw.isNullOrBlank()) {
-            try {
-                val json = JSONObject(raw)
-                if (json.optString("userId") == userId && json.optString("fingerprint").isNotEmpty()) {
-                    return StoredIdentityBundle(
-                        userId = userId,
-                        ecdhPrivatePkcs8B64 = json.getString("ecdhPrivatePkcs8B64"),
-                        ecdhPublicSpkiB64 = json.getString("ecdhPublicSpkiB64"),
-                        ecdsaPrivatePkcs8B64 = json.getString("ecdsaPrivatePkcs8B64"),
-                        ecdsaPublicSpkiB64 = json.getString("ecdsaPublicSpkiB64"),
-                        fingerprint = json.getString("fingerprint"),
-                        createdAt = json.optLong("createdAt", System.currentTimeMillis()),
-                    )
-                }
-            } catch (_: Exception) {
+        val raw = prefs.getString("e2ee_$userId", null) ?: return null
+        return try {
+            val json = JSONObject(raw)
+            if (json.optString("userId") == userId && json.optString("fingerprint").isNotEmpty()) {
+                StoredIdentityBundle(
+                    userId = userId,
+                    ecdhPrivatePkcs8B64 = json.getString("ecdhPrivatePkcs8B64"),
+                    ecdhPublicSpkiB64 = json.getString("ecdhPublicSpkiB64"),
+                    ecdsaPrivatePkcs8B64 = json.getString("ecdsaPrivatePkcs8B64"),
+                    ecdsaPublicSpkiB64 = json.getString("ecdsaPublicSpkiB64"),
+                    fingerprint = json.getString("fingerprint"),
+                    createdAt = json.optLong("createdAt", System.currentTimeMillis()),
+                )
+            } else {
+                null
             }
+        } catch (_: Exception) {
+            null
         }
+    }
+
+    fun saveLocalIdentity(context: Context, bundle: StoredIdentityBundle) {
+        val obj = JSONObject().apply {
+            put("userId", bundle.userId)
+            put("ecdhPrivatePkcs8B64", bundle.ecdhPrivatePkcs8B64)
+            put("ecdhPublicSpkiB64", bundle.ecdhPublicSpkiB64)
+            put("ecdsaPrivatePkcs8B64", bundle.ecdsaPrivatePkcs8B64)
+            put("ecdsaPublicSpkiB64", bundle.ecdsaPublicSpkiB64)
+            put("fingerprint", bundle.fingerprint)
+            put("createdAt", bundle.createdAt)
+        }
+        encryptedPrefs(context).edit().putString("e2ee_${bundle.userId}", obj.toString()).apply()
+    }
+
+    fun ensureLocalIdentity(context: Context, userId: String): StoredIdentityBundle {
+        loadLocalIdentity(context, userId)?.let { return it }
 
         val kpg = KeyPairGenerator.getInstance("EC")
         kpg.initialize(ECGenParameterSpec("secp256r1"))
@@ -102,27 +186,104 @@ object MeowE2EE {
             fingerprint = fp,
             createdAt = System.currentTimeMillis(),
         )
+        saveLocalIdentity(context, bundle)
+        return bundle
+    }
 
-        val obj = JSONObject().apply {
+    // --- Account-Wise E2EE Key Vault Sync (100% wire-compatible with web client/src/lib/e2ee.ts & iOS) ---
+
+    private fun deriveAccountVaultAesKey(userId: String): ByteArray = hkdfSha256(
+        ikm = "MeowMSG-AccountVault:$userId".toByteArray(Charsets.UTF_8),
+        salt = userId.toByteArray(Charsets.UTF_8),
+        info = "MeowMSG-Account-Key-Sync-v1".toByteArray(Charsets.UTF_8),
+    )
+
+    fun exportAccountSyncedVault(bundle: StoredIdentityBundle): String {
+        val webBundle = JSONObject().apply {
             put("userId", bundle.userId)
-            put("ecdhPrivatePkcs8B64", bundle.ecdhPrivatePkcs8B64)
+            put("ecdhPrivateJwk", buildWebJwk(bundle.ecdhPrivatePkcs8B64, bundle.ecdhPublicSpkiB64))
             put("ecdhPublicSpkiB64", bundle.ecdhPublicSpkiB64)
-            put("ecdsaPrivatePkcs8B64", bundle.ecdsaPrivatePkcs8B64)
+            put("ecdsaPrivateJwk", buildWebJwk(bundle.ecdsaPrivatePkcs8B64, bundle.ecdsaPublicSpkiB64))
             put("ecdsaPublicSpkiB64", bundle.ecdsaPublicSpkiB64)
             put("fingerprint", bundle.fingerprint)
             put("createdAt", bundle.createdAt)
         }
-        prefs.edit().putString("e2ee_$userId", obj.toString()).apply()
-        return bundle
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val key = deriveAccountVaultAesKey(bundle.userId)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(webBundle.toString().toByteArray(Charsets.UTF_8))
+        return JSONObject().apply {
+            put("v", 1)
+            put("iv", b64Encode(iv))
+            put("ct", b64Encode(ct))
+        }.toString()
     }
 
-    private fun encryptedPrefs(context: Context) = EncryptedSharedPreferences.create(
-        context,
-        "meowmsg_e2ee_vault",
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
+    fun importAccountSyncedVault(
+        context: Context,
+        userId: String,
+        vaultJson: String,
+    ): StoredIdentityBundle? {
+        return try {
+            val payload = JSONObject(vaultJson)
+            val iv = b64Decode(payload.getString("iv"))
+            val ct = b64Decode(payload.getString("ct"))
+            val key = deriveAccountVaultAesKey(userId)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            val pt = String(cipher.doFinal(ct), Charsets.UTF_8)
+            val webBundle = JSONObject(pt)
+            if (webBundle.optString("userId") != userId) return null
+
+            val ecdhJwk = webBundle.getJSONObject("ecdhPrivateJwk")
+            val ecdsaJwk = webBundle.getJSONObject("ecdsaPrivateJwk")
+            val ecdhPub = webBundle.getString("ecdhPublicSpkiB64")
+            val ecdsaPub = webBundle.getString("ecdsaPublicSpkiB64")
+            val fp = webBundle.optString("fingerprint").ifEmpty { computeFingerprint(ecdhPub, ecdsaPub) }
+
+            val bundle = StoredIdentityBundle(
+                userId = userId,
+                ecdhPrivatePkcs8B64 = jwkPrivateDToPkcs8B64(ecdhJwk.getString("d")),
+                ecdhPublicSpkiB64 = ecdhPub,
+                ecdsaPrivatePkcs8B64 = jwkPrivateDToPkcs8B64(ecdsaJwk.getString("d")),
+                ecdsaPublicSpkiB64 = ecdsaPub,
+                fingerprint = fp,
+                createdAt = webBundle.optLong("createdAt", System.currentTimeMillis()),
+            )
+            saveLocalIdentity(context, bundle)
+            bundle
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun syncOrEnsureIdentity(
+        context: Context,
+        userId: String,
+        serverAccountVault: String?,
+        expectedFingerprint: String?,
+    ): IdentitySyncResult {
+        val local = loadLocalIdentity(context, userId)
+        if (!serverAccountVault.isNullOrBlank()) {
+            if (local == null || (!expectedFingerprint.isNullOrBlank() && local.fingerprint != expectedFingerprint)) {
+                val restored = importAccountSyncedVault(context, userId, serverAccountVault)
+                if (restored != null) {
+                    return IdentitySyncResult(bundle = restored, accountVaultToUpload = null)
+                }
+            }
+            if (local != null) {
+                return IdentitySyncResult(bundle = local, accountVaultToUpload = null)
+            }
+        }
+        val bundle = local ?: ensureLocalIdentity(context, userId)
+        val vault = try {
+            exportAccountSyncedVault(bundle)
+        } catch (_: Exception) {
+            null
+        }
+        return IdentitySyncResult(bundle = bundle, accountVaultToUpload = vault)
+    }
 
     private fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")

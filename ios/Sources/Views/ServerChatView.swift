@@ -372,18 +372,77 @@ public struct MessageBubbleRow: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
 
-                Text(bodyText)
-                    .font(.system(size: 14))
-                    .foregroundColor(MeowTheme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(MeowTheme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(MeowTheme.border, lineWidth: 1)
-                    )
+                if !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(bodyText)
+                        .font(.system(size: 14))
+                        .foregroundColor(MeowTheme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(MeowTheme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(MeowTheme.border, lineWidth: 1)
+                        )
+                }
+
+                if let attachments = message.attachments, !attachments.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(attachments) { att in
+                            let fullUrl: URL? = {
+                                if att.url.hasPrefix("http://") || att.url.hasPrefix("https://") {
+                                    return URL(string: att.url)
+                                }
+                                let path = att.url.hasPrefix("/") ? att.url : "/\(att.url)"
+                                return URL(string: "https://meow.tira.cat\(path)")
+                            }()
+                            if (att.mimeType ?? "").lowercased().hasPrefix("image/"), let url = fullUrl {
+                                AsyncImage(url: url) { phase in
+                                    switch phase {
+                                    case .success(let image):
+                                        image
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(maxWidth: 240, maxHeight: 220)
+                                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                    .stroke(MeowTheme.border, lineWidth: 1)
+                                            )
+                                    case .failure:
+                                        Label(att.filename, systemImage: "photo")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundColor(MeowTheme.textSecondary)
+                                    default:
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(MeowTheme.elevated)
+                                            .frame(width: 200, height: 140)
+                                            .overlay(ProgressView().tint(MeowTheme.accent))
+                                    }
+                                }
+                            } else {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "paperclip")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(MeowTheme.accent)
+                                    Text(att.filename)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(MeowTheme.textPrimary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(MeowTheme.elevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(MeowTheme.border, lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if let reactions = message.reactions, !reactions.isEmpty {
                     HStack(spacing: 6) {

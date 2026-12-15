@@ -15,6 +15,7 @@ pub struct AuthUser {
     pub e2ee_public_key: Option<String>,
     pub e2ee_signing_public_key: Option<String>,
     pub e2ee_key_fingerprint: Option<String>,
+    pub e2ee_account_vault: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

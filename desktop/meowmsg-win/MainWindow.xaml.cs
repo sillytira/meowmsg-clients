@@ -202,11 +202,17 @@ public sealed partial class MainWindow : Window
         AuthOverlay.Visibility = Visibility.Collapsed;
         ShellGrid.Visibility = Visibility.Visible;
 
-        _identity = MeowE2EE.EnsureLocalIdentity(me.Id);
-        await App.CurrentApp.ApiClient.PublishE2eeKeysAsync(
-            _identity.EcdhPublicSpkiB64,
-            _identity.EcdsaPublicSpkiB64,
-            _identity.Fingerprint);
+        string? serverVault = me.E2eeAccountVault ?? await App.CurrentApp.ApiClient.FetchE2eeBackupAsync();
+        var (syncedIdentity, vaultToUpload) = MeowE2EE.SyncOrEnsureIdentity(me.Id, serverVault, me.E2eeKeyFingerprint);
+        _identity = syncedIdentity;
+        if (vaultToUpload != null || me.E2eeKeyFingerprint != _identity.Fingerprint)
+        {
+            await App.CurrentApp.ApiClient.PublishE2eeKeysAsync(
+                _identity.EcdhPublicSpkiB64,
+                _identity.EcdsaPublicSpkiB64,
+                _identity.Fingerprint,
+                vaultToUpload);
+        }
 
         var iceServers = await App.CurrentApp.ApiClient.FetchIceServersAsync();
         App.CurrentApp.RtcEngine.SetIceServers(iceServers);

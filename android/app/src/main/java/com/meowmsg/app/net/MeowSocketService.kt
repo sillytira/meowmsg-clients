@@ -244,6 +244,7 @@ class MeowSocketService {
         socketId = o.optString("socketId", ""),
         username = o.optString("username", ""),
         displayName = o.optString("displayName", o.optString("username", "User")),
+        avatarUrl = MeowApiClient.resolveUrl(o.optString("avatarUrl", "").ifEmpty { null }),
         muted = o.optBoolean("muted", false),
         deafened = o.optBoolean("deafened", false),
         cameraOn = o.optBoolean("cameraOn", false),

@@ -199,12 +199,21 @@ impl MeowApiClient {
         Ok(r.json::<Resp>().await.map_err(|e| e.to_string())?.user)
     }
 
-    pub async fn publish_e2ee_keys(&self, ecdh_pub: &str, ecdsa_pub: &str, fingerprint: &str) -> Result<(), String> {
-        let body = serde_json::json!({
-            "e2eePublicKey": ecdh_pub,
-            "e2eeSigningPublicKey": ecdsa_pub,
-            "e2eeKeyFingerprint": fingerprint
+    pub async fn publish_e2ee_keys(
+        &self,
+        ecdh_pub: &str,
+        ecdsa_pub: &str,
+        fingerprint: &str,
+        account_vault: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({
+            "publicKey": ecdh_pub,
+            "signingPublicKey": ecdsa_pub,
+            "fingerprint": fingerprint
         });
+        if let Some(vault) = account_vault {
+            body["accountVault"] = serde_json::json!(vault);
+        }
         let _ = self
             .authed(self.http.post(self.url("/users/me/e2ee-keys")))
             .json(&body)

@@ -96,6 +96,196 @@ public static class MeowE2EE
         return bundle;
     }
 
+    private static byte[] Base64UrlDecode(string value)
+    {
+        string s = value.Replace('-', '+').Replace('_', '/');
+        int mod = s.Length % 4;
+        if (mod > 0) s += new string('=', 4 - mod);
+        return Convert.FromBase64String(s);
+    }
+
+    private static string Base64UrlEncode(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static byte[] DeriveAccountVaultKey(string userId)
+    {
+        byte[] ikm = Encoding.UTF8.GetBytes($"MeowMSG-AccountVault:{userId}");
+        byte[] salt = Encoding.UTF8.GetBytes(userId);
+        byte[] info = Encoding.UTF8.GetBytes("MeowMSG-Account-Key-Sync-v1");
+        return HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 32, salt, info);
+    }
+
+    public static StoredIdentityBundle? ImportAccountSyncedVault(string userId, string vaultJson)
+    {
+        try
+        {
+            using var payloadDoc = JsonDocument.Parse(vaultJson);
+            byte[] iv = Convert.FromBase64String(payloadDoc.RootElement.GetProperty("iv").GetString() ?? "");
+            byte[] ctWithTag = Convert.FromBase64String(payloadDoc.RootElement.GetProperty("ct").GetString() ?? "");
+            if (ctWithTag.Length <= 16) return null;
+
+            byte[] key = DeriveAccountVaultKey(userId);
+            byte[] ct = ctWithTag[..^16];
+            byte[] tag = ctWithTag[^16..];
+            byte[] pt = new byte[ct.Length];
+            using (var gcm = new AesGcm(key, 16))
+            {
+                gcm.Decrypt(iv, ct, tag, pt);
+            }
+
+            using var webDoc = JsonDocument.Parse(pt);
+            var root = webDoc.RootElement;
+            if (root.GetProperty("userId").GetString() != userId) return null;
+
+            var ecdhJwk = root.GetProperty("ecdhPrivateJwk");
+            var ecdsaJwk = root.GetProperty("ecdsaPrivateJwk");
+            string ecdhPub = root.GetProperty("ecdhPublicSpkiB64").GetString() ?? "";
+            string ecdsaPub = root.GetProperty("ecdsaPublicSpkiB64").GetString() ?? "";
+            string fp = root.TryGetProperty("fingerprint", out var fpEl) && !string.IsNullOrEmpty(fpEl.GetString())
+                ? fpEl.GetString()!
+                : ComputeFingerprint(ecdhPub, ecdsaPub);
+
+            using var ecdh = ECDiffieHellman.Create(new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                D = Base64UrlDecode(ecdhJwk.GetProperty("d").GetString() ?? ""),
+                Q = new ECPoint
+                {
+                    X = Base64UrlDecode(ecdhJwk.GetProperty("x").GetString() ?? ""),
+                    Y = Base64UrlDecode(ecdhJwk.GetProperty("y").GetString() ?? "")
+                }
+            });
+            using var ecdsa = ECDsa.Create(new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                D = Base64UrlDecode(ecdsaJwk.GetProperty("d").GetString() ?? ""),
+                Q = new ECPoint
+                {
+                    X = Base64UrlDecode(ecdsaJwk.GetProperty("x").GetString() ?? ""),
+                    Y = Base64UrlDecode(ecdsaJwk.GetProperty("y").GetString() ?? "")
+                }
+            });
+
+            var bundle = new StoredIdentityBundle
+            {
+                UserId = userId,
+                EcdhPrivatePkcs8B64 = Convert.ToBase64String(ecdh.ExportPkcs8PrivateKey()),
+                EcdhPublicSpkiB64 = ecdhPub,
+                EcdsaPrivatePkcs8B64 = Convert.ToBase64String(ecdsa.ExportPkcs8PrivateKey()),
+                EcdsaPublicSpkiB64 = ecdsaPub,
+                Fingerprint = fp,
+                CreatedAt = root.TryGetProperty("createdAt", out var cEl) ? cEl.GetInt64() : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+
+            var localVault = CredentialVault.Load();
+            localVault.UserId = userId;
+            localVault.E2eeIdentityJson = JsonSerializer.Serialize(bundle);
+            CredentialVault.Save(localVault);
+            return bundle;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static string? ExportAccountSyncedVault(StoredIdentityBundle bundle)
+    {
+        try
+        {
+            using var ecdh = ECDiffieHellman.Create();
+            ecdh.ImportPkcs8PrivateKey(Convert.FromBase64String(bundle.EcdhPrivatePkcs8B64), out _);
+            var ecdhP = ecdh.ExportParameters(true);
+
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportPkcs8PrivateKey(Convert.FromBase64String(bundle.EcdsaPrivatePkcs8B64), out _);
+            var ecdsaP = ecdsa.ExportParameters(true);
+
+            var webBundle = new
+            {
+                userId = bundle.UserId,
+                ecdhPrivateJwk = new
+                {
+                    kty = "EC",
+                    crv = "P-256",
+                    x = Base64UrlEncode(ecdhP.Q.X!),
+                    y = Base64UrlEncode(ecdhP.Q.Y!),
+                    d = Base64UrlEncode(ecdhP.D!)
+                },
+                ecdhPublicSpkiB64 = bundle.EcdhPublicSpkiB64,
+                ecdsaPrivateJwk = new
+                {
+                    kty = "EC",
+                    crv = "P-256",
+                    x = Base64UrlEncode(ecdsaP.Q.X!),
+                    y = Base64UrlEncode(ecdsaP.Q.Y!),
+                    d = Base64UrlEncode(ecdsaP.D!)
+                },
+                ecdsaPublicSpkiB64 = bundle.EcdsaPublicSpkiB64,
+                fingerprint = bundle.Fingerprint,
+                createdAt = bundle.CreatedAt
+            };
+
+            byte[] pt = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(webBundle));
+            byte[] iv = RandomNumberGenerator.GetBytes(12);
+            byte[] ct = new byte[pt.Length];
+            byte[] tag = new byte[16];
+            byte[] key = DeriveAccountVaultKey(bundle.UserId);
+            using (var gcm = new AesGcm(key, 16))
+            {
+                gcm.Encrypt(iv, pt, ct, tag);
+            }
+            byte[] combined = new byte[ct.Length + 16];
+            Buffer.BlockCopy(ct, 0, combined, 0, ct.Length);
+            Buffer.BlockCopy(tag, 0, combined, ct.Length, 16);
+
+            return JsonSerializer.Serialize(new
+            {
+                v = 1,
+                iv = Convert.ToBase64String(iv),
+                ct = Convert.ToBase64String(combined)
+            });
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static (StoredIdentityBundle Bundle, string? AccountVaultToUpload) SyncOrEnsureIdentity(
+        string userId,
+        string? serverAccountVault,
+        string? expectedFingerprint)
+    {
+        var vault = CredentialVault.Load();
+        StoredIdentityBundle? local = null;
+        if (!string.IsNullOrWhiteSpace(vault.E2eeIdentityJson))
+        {
+            try
+            {
+                var candidate = JsonSerializer.Deserialize<StoredIdentityBundle>(vault.E2eeIdentityJson);
+                if (candidate != null && candidate.UserId == userId && !string.IsNullOrEmpty(candidate.Fingerprint))
+                {
+                    local = candidate;
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(serverAccountVault))
+        {
+            if (local == null || (!string.IsNullOrWhiteSpace(expectedFingerprint) && local.Fingerprint != expectedFingerprint))
+            {
+                var restored = ImportAccountSyncedVault(userId, serverAccountVault);
+                if (restored != null) return (restored, null);
+            }
+            if (local != null) return (local, null);
+        }
+
+        var bundle = local ?? EnsureLocalIdentity(userId);
+        return (bundle, ExportAccountSyncedVault(bundle));
+    }
+
     public static byte[] DerivePairwiseAesKey(string myEcdhPrivatePkcs8B64, string peerPublicSpkiB64, string contextSalt)
     {
         using var myPriv = ECDiffieHellman.Create();

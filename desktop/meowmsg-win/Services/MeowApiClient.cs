@@ -239,14 +239,33 @@ public sealed class MeowApiClient
         return doc.RootElement.TryGetProperty("message", out var m) ? m.Deserialize<MessageRecord>() : null;
     }
 
-    public async Task PublishE2eeKeysAsync(string ecdhPubB64, string ecdsaPubB64, string fingerprint)
+    public async Task<string?> FetchE2eeBackupAsync()
     {
-        var body = new
+        try
         {
-            e2eePublicKey = ecdhPubB64,
-            e2eeSigningPublicKey = ecdsaPubB64,
-            e2eeKeyFingerprint = fingerprint
+            using var resp = await _http.SendAsync(BuildRequest(HttpMethod.Get, "/users/me/e2ee-backup"));
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            return doc.RootElement.TryGetProperty("accountVault", out var av) ? av.GetString() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task PublishE2eeKeysAsync(string ecdhPubB64, string ecdsaPubB64, string fingerprint, string? accountVault = null)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["publicKey"] = ecdhPubB64,
+            ["signingPublicKey"] = ecdsaPubB64,
+            ["fingerprint"] = fingerprint
         };
+        if (!string.IsNullOrWhiteSpace(accountVault))
+        {
+            body["accountVault"] = accountVault;
+        }
         using var _ = await _http.SendAsync(BuildRequest(HttpMethod.Post, "/users/me/e2ee-keys", body));
     }
 

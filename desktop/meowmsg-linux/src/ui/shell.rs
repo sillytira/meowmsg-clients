@@ -819,7 +819,15 @@ pub fn build_ui(app: &adw::Application) {
         while let Ok(msg) = ui_rx.try_recv() {
             match msg {
                 UiMsg::Authenticated { user, api } => {
-                    let ident = ensure_local_identity(&user.id).ok();
+                    let synced = crate::e2ee::sync_or_ensure_identity(
+                        &user.id,
+                        user.e2ee_account_vault.as_deref(),
+                        user.e2ee_key_fingerprint.as_deref(),
+                    )
+                    .ok();
+                    let ident = synced.as_ref().map(|(b, _)| b.clone());
+                    let vault_to_upload = synced.and_then(|(_, v)| v);
+                    let expected_fp = user.e2ee_key_fingerprint.clone();
                     {
                         let mut st = state_ui.borrow_mut();
                         st.user = Some(user.clone());
@@ -834,7 +842,16 @@ pub fn build_ui(app: &adw::Application) {
                     tokio::spawn(async move {
                         *slot.lock().await = Some(api.clone());
                         if let Some(ref id) = ident {
-                            let _ = api.publish_e2ee_keys(&id.ecdh_public_spki_b64, &id.ecdsa_public_spki_b64, &id.fingerprint).await;
+                            if vault_to_upload.is_some() || expected_fp.as_deref() != Some(id.fingerprint.as_str()) {
+                                let _ = api
+                                    .publish_e2ee_keys(
+                                        &id.ecdh_public_spki_b64,
+                                        &id.ecdsa_public_spki_b64,
+                                        &id.fingerprint,
+                                        vault_to_upload.as_deref(),
+                                    )
+                                    .await;
+                            }
                         }
                         if let Some(ref tok) = api.session_token {
                             let _ = sock.connect(tok, stx).await;

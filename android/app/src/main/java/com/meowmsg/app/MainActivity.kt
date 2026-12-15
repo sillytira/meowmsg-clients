@@ -11,7 +11,9 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -28,10 +30,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PublicKeyCredential
+import androidx.lifecycle.lifecycleScope
 import com.meowmsg.app.crypto.MeowE2EE
 import com.meowmsg.app.crypto.StoredIdentityBundle
 import com.meowmsg.app.model.*
@@ -41,6 +49,9 @@ import com.meowmsg.app.net.MeowSocketService
 import com.meowmsg.app.rtc.MeowScreenShareService
 import com.meowmsg.app.rtc.MeowWebRtcManager
 import com.meowmsg.app.ui.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
@@ -51,6 +62,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var rtcManager: MeowWebRtcManager
 
     private val isAuthenticated = mutableStateOf(false)
+    private val currentUserState = mutableStateOf<AuthUser?>(null)
+    private val identityFingerprintState = mutableStateOf<String?>(null)
     private val isAuthLoading = mutableStateOf(false)
     private val requires2fa = mutableStateOf(false)
     private val authError = mutableStateOf<String?>(null)
@@ -63,11 +76,15 @@ class MainActivity : ComponentActivity() {
     private val activeKind = mutableStateOf<String?>(null)
     private val activeId = mutableStateOf<String?>(null)
     private val activeTitle = mutableStateOf("")
+    private val activeSubtitle = mutableStateOf("")
+    private val activePeerAvatarUrl = mutableStateOf<String?>(null)
     private val messages = mutableStateOf<List<MessageRecord>>(emptyList())
 
     private val inVoiceStage = mutableStateOf(false)
+    private val voiceStageExpanded = mutableStateOf(false)
     private val voiceLabel = mutableStateOf("")
     private val voicePeerCount = mutableStateOf(0)
+    private val voiceParticipants = mutableStateOf<List<VoiceParticipant>>(emptyList())
     private val voiceMuted = mutableStateOf(false)
     private val voiceDeafened = mutableStateOf(false)
     private val voiceScreenSharing = mutableStateOf(false)
@@ -97,11 +114,13 @@ class MainActivity : ComponentActivity() {
                 val matches = (activeKind.value == "dm" && resolved.dmThreadId == activeId.value) ||
                     (activeKind.value == "channel" && resolved.channelId == activeId.value)
                 if (matches) {
-                    messages.value = messages.value + resolved
+                    if (messages.value.none { it.id == resolved.id }) {
+                        messages.value = messages.value + resolved
+                    }
                 } else if (!resolved.dmThreadId.isNullOrEmpty() && resolved.authorId != apiClient.currentUser?.id) {
                     notchBanner.value = NotchBanner(
                         title = resolved.authorDisplayName,
-                        body = resolved.displayText,
+                        body = resolved.displayText.ifBlank { "Sent an attachment" },
                         badge = "DM • E2EE",
                         targetKind = "dm",
                         targetId = resolved.dmThreadId,
@@ -122,6 +141,31 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        override fun onVoiceRoster(roomId: String, participants: List<VoiceParticipant>) {
+            runOnUiThread {
+                if (roomId == rtcManager.activeRoomId || activeId.value?.let { roomId.endsWith(it) } == true) {
+                    voiceParticipants.value = participants
+                }
+            }
+        }
+
+        override fun onVoicePeerJoined(roomId: String, participant: VoiceParticipant) {
+            runOnUiThread {
+                if (roomId == rtcManager.activeRoomId) {
+                    val next = voiceParticipants.value.filterNot { it.socketId == participant.socketId } + participant
+                    voiceParticipants.value = next
+                }
+            }
+        }
+
+        override fun onVoicePeerLeft(roomId: String, socketId: String) {
+            runOnUiThread {
+                if (roomId == rtcManager.activeRoomId) {
+                    voiceParticipants.value = voiceParticipants.value.filterNot { it.socketId == socketId }
+                }
+            }
+        }
+
         override fun onIncomingCall(call: IncomingCallPrompt) {
             runOnUiThread {
                 notchBanner.value = NotchBanner(
@@ -139,6 +183,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
 
         apiClient = MeowApiClient(this)
         socketService = MeowSocketService()
@@ -148,7 +196,12 @@ class MainActivity : ComponentActivity() {
 
         rtcManager.onStateChanged = {
             runOnUiThread {
-                inVoiceStage.value = rtcManager.activeRoomId != null
+                val active = rtcManager.activeRoomId != null
+                inVoiceStage.value = active
+                if (!active) {
+                    voiceStageExpanded.value = false
+                    voiceParticipants.value = emptyList()
+                }
                 voiceLabel.value = rtcManager.activeRoomLabel
                 voicePeerCount.value = rtcManager.peerCount()
                 voiceMuted.value = rtcManager.muted
@@ -174,53 +227,66 @@ class MainActivity : ComponentActivity() {
                                 requires2fa = requires2fa.value,
                                 errorMessage = authError.value,
                                 onLogin = ::performLogin,
+                                onPasskeyLogin = ::performPasskeyLogin,
                             )
                         }
-                        inVoiceStage.value -> {
+                        inVoiceStage.value && (voiceStageExpanded.value || inPipMode.value) -> {
+                            val renderedParticipants = buildStageParticipants()
                             VoiceStageScreen(
                                 roomLabel = voiceLabel.value,
+                                participants = renderedParticipants,
                                 peerCount = voicePeerCount.value,
                                 muted = voiceMuted.value,
                                 deafened = voiceDeafened.value,
                                 screenSharing = voiceScreenSharing.value,
                                 inPipMode = inPipMode.value,
+                                onMinimizeToChat = { voiceStageExpanded.value = false },
                                 onToggleMute = { rtcManager.setMuted(!rtcManager.muted) },
                                 onToggleDeafen = { rtcManager.setDeafened(!rtcManager.deafened) },
-                                onToggleScreenShare = {
-                                    if (rtcManager.screenSharing) {
-                                        startService(
-                                            Intent(this@MainActivity, MeowScreenShareService::class.java).apply {
-                                                action = MeowScreenShareService.ACTION_STOP_SHARE
-                                            },
-                                        )
-                                    } else {
-                                        launchScreenSharePrompt()
-                                    }
-                                },
+                                onToggleScreenShare = ::toggleScreenShare,
                                 onLeave = {
-                                    startService(
-                                        Intent(this@MainActivity, MeowScreenShareService::class.java).apply {
-                                            action = MeowScreenShareService.ACTION_STOP_SHARE
-                                        },
-                                    )
+                                    stopScreenShareService()
                                     rtcManager.leaveRoom()
                                 },
                             )
                         }
                         activeId.value != null -> {
+                            val renderedParticipants = if (inVoiceStage.value) buildStageParticipants() else voiceParticipants.value
                             ChatScreen(
                                 title = activeTitle.value,
+                                subtitle = activeSubtitle.value,
+                                peerAvatarUrl = activePeerAvatarUrl.value,
                                 isDm = activeKind.value == "dm",
                                 messages = messages.value,
+                                inVoice = inVoiceStage.value,
+                                voiceLabel = voiceLabel.value,
+                                voiceParticipants = renderedParticipants,
+                                muted = voiceMuted.value,
+                                screenSharing = voiceScreenSharing.value,
                                 onBack = {
                                     activeId.value = null
                                     activeKind.value = null
                                 },
-                                onJoinVoice = {
-                                    val k = activeKind.value ?: return@ChatScreen
-                                    val id = activeId.value ?: return@ChatScreen
-                                    rtcManager.joinRoom("$k:$id", k, id, activeTitle.value)
+                                onJoinOrToggleMic = {
+                                    if (inVoiceStage.value) {
+                                        rtcManager.setMuted(!rtcManager.muted)
+                                    } else {
+                                        val k = activeKind.value ?: return@ChatScreen
+                                        val id = activeId.value ?: return@ChatScreen
+                                        rtcManager.joinRoom("$k:$id", k, id, activeTitle.value)
+                                    }
                                 },
+                                onToggleScreenShare = {
+                                    if (!inVoiceStage.value) {
+                                        val k = activeKind.value
+                                        val id = activeId.value
+                                        if (k != null && id != null) {
+                                            rtcManager.joinRoom("$k:$id", k, id, activeTitle.value)
+                                        }
+                                    }
+                                    toggleScreenShare()
+                                },
+                                onOpenVoiceStage = { voiceStageExpanded.value = true },
                                 onSendMessage = { text ->
                                     val k = activeKind.value ?: return@ChatScreen
                                     val id = activeId.value ?: return@ChatScreen
@@ -230,10 +296,16 @@ class MainActivity : ComponentActivity() {
                         }
                         else -> {
                             ServerShellScreen(
+                                currentUser = currentUserState.value,
+                                e2eeFingerprint = identityFingerprintState.value,
                                 servers = servers.value,
                                 selectedServerId = selectedServerId.value,
                                 dms = dms.value,
                                 channels = channels.value,
+                                inVoice = inVoiceStage.value,
+                                voiceLabel = voiceLabel.value,
+                                voiceParticipants = if (inVoiceStage.value) buildStageParticipants() else emptyList(),
+                                screenSharing = voiceScreenSharing.value,
                                 onSelectDms = { selectedServerId.value = null },
                                 onSelectServer = { srv ->
                                     selectedServerId.value = srv.id
@@ -242,19 +314,37 @@ class MainActivity : ComponentActivity() {
                                         runOnUiThread { channels.value = chs }
                                     }
                                 },
-                                onOpenDm = { dm -> openConversation("dm", dm.id, "@ ${dm.name}") },
+                                onOpenDm = { dm ->
+                                    openConversation(
+                                        kind = "dm",
+                                        id = dm.id,
+                                        title = dm.name,
+                                        subtitle = dm.peer?.handle ?: "Encrypted DM",
+                                        avatarUrl = dm.iconUrl ?: dm.peer?.avatarUrl,
+                                    )
+                                },
                                 onOpenChannel = { ch ->
+                                    val srvName = servers.value.firstOrNull { it.id == ch.serverId }?.name ?: "MeowMSG"
                                     if (ch.type == "voice") {
-                                        rtcManager.joinRoom("channel:${ch.id}", "channel", ch.id, ch.name)
+                                        rtcManager.joinRoom("channel:${ch.id}", "channel", ch.id, "#${ch.name}")
+                                        voiceStageExpanded.value = true
                                     } else {
-                                        openConversation("channel", ch.id, "# ${ch.name}")
+                                        openConversation(
+                                            kind = "channel",
+                                            id = ch.id,
+                                            title = "#${ch.name}",
+                                            subtitle = srvName,
+                                            avatarUrl = null,
+                                        )
                                     }
                                 },
+                                onOpenVoiceStage = { voiceStageExpanded.value = true },
+                                onLogout = ::performLogout,
                             )
                         }
                     }
 
-                    // Top Notification Notch Overlay
+                    // Top Notification Notch Overlay (respecting status bar)
                     val banner = notchBanner.value
                     AnimatedVisibility(
                         visible = banner != null && !inPipMode.value,
@@ -262,7 +352,8 @@ class MainActivity : ComponentActivity() {
                         exit = shrinkVertically() + fadeOut(),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 8.dp, start = 16.dp, end = 16.dp),
+                            .statusBarsPadding()
+                            .padding(top = 6.dp, start = 16.dp, end = 16.dp),
                     ) {
                         if (banner != null) {
                             NotchBannerCard(
@@ -273,6 +364,7 @@ class MainActivity : ComponentActivity() {
                                     if (!caller.isNullOrEmpty() && !dmId.isNullOrEmpty()) {
                                         socketService.acceptCall(caller, dmId)
                                         rtcManager.joinRoom("dm:$dmId", "dm", dmId, banner.title)
+                                        voiceStageExpanded.value = true
                                     }
                                     notchBanner.value = null
                                 },
@@ -283,6 +375,40 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun buildStageParticipants(): List<VoiceParticipant> {
+        val current = voiceParticipants.value
+        val me = currentUserState.value ?: return current
+        if (current.any { it.userId == me.id }) return current
+        val self = VoiceParticipant(
+            userId = me.id,
+            socketId = "self",
+            username = me.username,
+            displayName = me.displayName,
+            avatarUrl = me.avatarUrl,
+            muted = voiceMuted.value,
+            deafened = voiceDeafened.value,
+            screenSharing = voiceScreenSharing.value,
+            speaking = !voiceMuted.value,
+        )
+        return listOf(self) + current
+    }
+
+    private fun toggleScreenShare() {
+        if (rtcManager.screenSharing) {
+            stopScreenShareService()
+        } else {
+            launchScreenSharePrompt()
+        }
+    }
+
+    private fun stopScreenShareService() {
+        startService(
+            Intent(this, MeowScreenShareService::class.java).apply {
+                action = MeowScreenShareService.ACTION_STOP_SHARE
+            },
+        )
     }
 
     override fun onUserLeaveHint() {
@@ -324,6 +450,71 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun performPasskeyLogin() {
+        isAuthLoading.value = true
+        authError.value = null
+        lifecycleScope.launch {
+            try {
+                val optsPayload = withContext(Dispatchers.IO) { apiClient.requestPasskeyLoginOptions() }
+                if (optsPayload == null) {
+                    isAuthLoading.value = false
+                    authError.value = "Passkey challenge unavailable from server."
+                    return@launch
+                }
+                val challengeId = optsPayload.optString("challengeId", "")
+                val reqJson = optsPayload.optJSONObject("options")?.toString() ?: optsPayload.toString()
+
+                val credentialManager = CredentialManager.create(this@MainActivity)
+                val option = GetPublicKeyCredentialOption(requestJson = reqJson)
+                val request = GetCredentialRequest(listOf(option))
+                val result = credentialManager.getCredential(this@MainActivity, request)
+                val pkCred = result.credential as? PublicKeyCredential
+                if (pkCred == null) {
+                    isAuthLoading.value = false
+                    authError.value = "Unsupported credential returned."
+                    return@launch
+                }
+
+                val outcome = withContext(Dispatchers.IO) {
+                    apiClient.verifyPasskeyLogin(challengeId, pkCred.authenticationResponseJson)
+                }
+                isAuthLoading.value = false
+                when (outcome) {
+                    is LoginOutcome.Authenticated -> onAuthenticated(outcome.user)
+                    is LoginOutcome.Requires2fa -> {
+                        requires2fa.value = true
+                        authError.value = outcome.message
+                    }
+                    is LoginOutcome.Error -> authError.value = outcome.message
+                }
+            } catch (e: Exception) {
+                isAuthLoading.value = false
+                authError.value = e.message ?: "Passkey sign-in cancelled."
+            }
+        }
+    }
+
+    private fun performLogout() {
+        stopScreenShareService()
+        rtcManager.leaveRoom()
+        socketService.disconnect()
+        thread(start = true) {
+            apiClient.clearSession()
+            runOnUiThread {
+                isAuthenticated.value = false
+                currentUserState.value = null
+                identityBundle = null
+                identityFingerprintState.value = null
+                servers.value = emptyList()
+                dms.value = emptyList()
+                channels.value = emptyList()
+                messages.value = emptyList()
+                activeId.value = null
+                activeKind.value = null
+            }
+        }
+    }
+
     private fun tryRestoreSession() {
         if (apiClient.sessionToken.isNullOrEmpty()) return
         thread(start = true) {
@@ -336,10 +527,29 @@ class MainActivity : ComponentActivity() {
 
     private fun onAuthenticated(user: AuthUser) {
         isAuthenticated.value = true
+        currentUserState.value = user
         thread(start = true) {
-            val id = MeowE2EE.ensureLocalIdentity(this, user.id)
-            identityBundle = id
-            apiClient.publishE2eeKeys(id.ecdhPublicSpkiB64, id.ecdsaPublicSpkiB64, id.fingerprint)
+            // Sync exact WebCrypto Account E2EE Vault BEFORE touching server keys!
+            val serverVault = user.e2eeAccountVault ?: apiClient.fetchE2eeBackup()
+            val synced = MeowE2EE.syncOrEnsureIdentity(
+                context = this,
+                userId = user.id,
+                serverAccountVault = serverVault,
+                expectedFingerprint = user.e2eeKeyFingerprint,
+            )
+            identityBundle = synced.bundle
+            runOnUiThread {
+                identityFingerprintState.value = synced.bundle.fingerprint
+            }
+            if (synced.accountVaultToUpload != null || user.e2eeKeyFingerprint != synced.bundle.fingerprint) {
+                apiClient.publishE2eeKeys(
+                    ecdhPubB64 = synced.bundle.ecdhPublicSpkiB64,
+                    ecdsaPubB64 = synced.bundle.ecdsaPublicSpkiB64,
+                    fingerprint = synced.bundle.fingerprint,
+                    accountVault = synced.accountVaultToUpload,
+                )
+            }
+
             rtcManager.setIceServers(apiClient.fetchIceServers())
             apiClient.sessionToken?.let { socketService.connect(it) }
 
@@ -348,14 +558,27 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 servers.value = srvs
                 dms.value = dmList
+                // Re-decrypt currently open DM if user entered quickly before vault finished syncing
+                if (activeKind.value == "dm" && messages.value.isNotEmpty()) {
+                    messages.value = messages.value.map { decryptIfDm(it) }
+                }
             }
         }
     }
 
-    private fun openConversation(kind: String, id: String, title: String) {
+    private fun openConversation(
+        kind: String,
+        id: String,
+        title: String,
+        subtitle: String,
+        avatarUrl: String?,
+    ) {
         activeKind.value = kind
         activeId.value = id
         activeTitle.value = title
+        activeSubtitle.value = subtitle
+        activePeerAvatarUrl.value = avatarUrl
+        messages.value = emptyList()
         socketService.joinRoom(kind, id)
         thread(start = true) {
             val rawMsgs = apiClient.fetchMessages(kind, id)
@@ -370,7 +593,7 @@ class MainActivity : ComponentActivity() {
                 val bundle = identityBundle
                 val dm = dms.value.firstOrNull { it.id == id }
                 val peerPub = dm?.peer?.e2eePublicKey
-                if (bundle != null && !dm?.isGroup!! && !peerPub.isNullOrEmpty()) {
+                if (bundle != null && dm != null && !dm.isGroup && !peerPub.isNullOrEmpty()) {
                     val env = MeowE2EE.encryptDirectMessage(bundle, peerPub, id, plaintext)
                     apiClient.sendDmMessage(
                         dmId = id,
@@ -394,9 +617,10 @@ class MainActivity : ComponentActivity() {
         if (!msg.isEncrypted || msg.ciphertext.isNullOrEmpty() || msg.iv.isNullOrEmpty() || msg.dmThreadId.isNullOrEmpty()) {
             return msg.copy(displayText = msg.content)
         }
-        val bundle = identityBundle ?: return msg.copy(displayText = "[Encrypted]")
+        val bundle = identityBundle ?: return msg.copy(displayText = "[Syncing E2EE key vault...]", e2eeStatus = "E2EE")
         val dm = dms.value.firstOrNull { it.id == msg.dmThreadId }
-        val peerPub = dm?.peer?.e2eePublicKey ?: return msg.copy(displayText = "[Encrypted]")
+        val peerPub = dm?.peer?.e2eePublicKey
+            ?: return msg.copy(displayText = msg.content.ifBlank { "[Encrypted DM]" }, e2eeStatus = "E2EE")
         return try {
             val (pt, sigOk) = MeowE2EE.decryptDirectMessage(
                 identity = bundle,
@@ -407,7 +631,7 @@ class MainActivity : ComponentActivity() {
                 signatureB64 = msg.signature,
                 authorSigningPubKey = msg.authorSigningPubKey ?: dm.peer.e2eeSigningPublicKey,
             )
-            msg.copy(displayText = pt, e2eeStatus = if (sigOk) "E2EE Verified" else "E2EE")
+            msg.copy(displayText = pt, e2eeStatus = if (sigOk) "E2EE ✓" else "E2EE")
         } catch (_: Exception) {
             msg.copy(displayText = "[Encrypted message — key mismatch]", e2eeStatus = "E2EE Locked")
         }
@@ -446,8 +670,9 @@ private fun NotchBannerCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MeowColors.Surface.copy(alpha = 0.96f), RoundedCornerShape(18.dp))
-            .border(1.dp, MeowColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(MeowColors.Surface.copy(alpha = 0.97f))
+            .border(1.dp, MeowColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -456,8 +681,8 @@ private fun NotchBannerCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(banner.title, color = MeowColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Text(banner.badge, color = MeowColors.Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            Text(banner.title, color = MeowColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            Text(banner.badge, color = MeowColors.Accent, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
         }
         Text(banner.body, color = MeowColors.TextSecondary, fontSize = 12.sp, maxLines = 2)
         Row(
