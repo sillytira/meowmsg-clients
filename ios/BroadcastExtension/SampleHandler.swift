@@ -67,14 +67,41 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     private func connectToHostApp() {
-        guard let url = FileManager.default
+        // Prefer App Group UNIX socket when signed with a matching App Group entitlement;
+        // automatically fall back to localhost TCP (works even on free sideloaded teams).
+        if let url = FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: appGroupId)?
-            .appendingPathComponent(socketFilename) else {
+            .appendingPathComponent(socketFilename) {
+            let conn = NWConnection(to: .unix(path: url.path), using: .tcp)
+            conn.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    self.isConnected = true
+                case .failed:
+                    self.connectLoopbackFallback()
+                case .cancelled:
+                    self.isConnected = false
+                default:
+                    break
+                }
+            }
+            conn.start(queue: sendQueue)
+            self.connection = conn
+            sendQueue.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+                guard let self, !self.isConnected else { return }
+                self.connectLoopbackFallback()
+            }
             return
         }
+        connectLoopbackFallback()
+    }
 
-        let params = NWParameters.tcp
-        let conn = NWConnection(to: .unix(path: url.path), using: params)
+    private func connectLoopbackFallback() {
+        connection?.cancel()
+        let host = NWEndpoint.Host("127.0.0.1")
+        guard let port = NWEndpoint.Port(rawValue: 48921) else { return }
+        let conn = NWConnection(host: host, port: port, using: .tcp)
         conn.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {

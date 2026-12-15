@@ -1,10 +1,11 @@
-name: Build MeowMSG Android Native Compose APK
+name: Build MeowMSG Android 7+ Rust APK
 
 on:
   workflow_dispatch:
   push:
     paths:
       - 'android/**'
+      - 'native-rust/**'
       - '.github/workflows/build-android-apk.yml'
 
 jobs:
@@ -20,7 +21,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK 34
+      - name: Set up Android SDK 34 & NDK 26
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -28,7 +29,23 @@ jobs:
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+
+      - name: Install Rust toolchains & cargo-ndk
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust JNI libraries for ARM64 & ARMv7 (Android 7.0+ minSdk 24)
+        working-directory: native-rust/meowmsg-core
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+        run: |
+          cargo ndk -t armeabi-v7a -t arm64-v8a --platform 24 -o ../../android/app/src/main/jniLibs build --release
 
       - name: Generate launcher icons from logo.jpg
         run: |
@@ -68,5 +85,5 @@ jobs:
       - name: Upload MeowMSG.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MeowMSG-Android-Compose-APK
+          name: MeowMSG-Android7-Rust-APK
           path: dist-apk/MeowMSG.apk

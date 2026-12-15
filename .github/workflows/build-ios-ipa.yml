@@ -1,10 +1,12 @@
-name: Build MeowMSG iOS Liquid Glass IPA
+name: Build MeowMSG iOS Rust WKWebView IPA
 
 on:
   workflow_dispatch:
   push:
     paths:
       - 'ios/**'
+      - 'native-rust/**'
+      - '.github/workflows/build-ios-ipa.yml'
 
 jobs:
   build-ios-ipa:
@@ -13,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select newest Xcode installed on runner (Xcode 26 SDK)
+      - name: Select newest Xcode installed on runner
         run: |
           NEWEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$NEWEST_XCODE" ]; then
@@ -25,6 +27,18 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Install Rust iOS toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build Rust native core library for iOS
+        working-directory: native-rust/meowmsg-core
+        run: |
+          cargo build --release --target aarch64-apple-ios
+          mkdir -p ../../ios/Vendor
+          cp target/aarch64-apple-ios/release/libmeowmsg_core.a ../../ios/Vendor/libmeowmsg_core.a
 
       - name: Generate iOS AppIcon asset catalog from logo.jpg
         run: |
@@ -45,7 +59,7 @@ jobs:
           cat > ios/Resources/Assets.xcassets/LaunchBackground.colorset/Contents.json <<'EOF'
           {
             "colors": [
-              { "color": { "color-space": "srgb", "components": { "alpha": "1.000", "blue": "0.075", "green": "0.059", "red": "0.055" } }, "idiom": "universal" }
+              { "color": { "color-space": "srgb", "components": { "alpha": "1.000", "blue": "0.078", "green": "0.067", "red": "0.067" } }, "idiom": "universal" }
             ],
             "info": { "author": "xcode", "version": 1 }
           }
@@ -54,10 +68,6 @@ jobs:
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
-
-      - name: Resolve Swift Package dependencies
-        working-directory: ios
-        run: xcodebuild -resolvePackageDependencies -project MeowMSG.xcodeproj -scheme MeowMSG
 
       - name: Build unsigned ARM64 iOS Release .app
         working-directory: ios
@@ -88,15 +98,15 @@ jobs:
               app = plistlib.loads(z.read('Payload/MeowMSG.app/Info.plist'))
               wid = plistlib.loads(z.read('Payload/MeowMSG.app/PlugIns/MeowMSGWidget.appex/Info.plist'))
               brd = plistlib.loads(z.read('Payload/MeowMSG.app/PlugIns/MeowMSGBroadcast.appex/Info.plist'))
-              assert app['CFBundleShortVersionString'] == '2.0.0', app
-              assert wid['CFBundleShortVersionString'] == '2.0.0', wid
-              assert brd['CFBundleShortVersionString'] == '2.0.0', brd
+              assert app['CFBundleShortVersionString'] == '2.0.2', app
+              assert wid['CFBundleShortVersionString'] == '2.0.2', wid
+              assert brd['CFBundleShortVersionString'] == '2.0.2', brd
               assert wid.get('NSExtension', {}).get('NSExtensionPointIdentifier') == 'com.apple.widgetkit-extension', wid
               bext = brd.get('NSExtension', {})
               assert bext.get('NSExtensionPointIdentifier') == 'com.apple.broadcast-services-upload', brd
               assert str(bext.get('NSExtensionPrincipalClass', '')).endswith('.SampleHandler'), brd
               assert bext.get('RPBroadcastProcessMode') == 'RPBroadcastProcessModeSampleBuffer', brd
-              print('IPA verification passed: App, Widget, and Broadcast Info.plists are valid!')
+              print('IPA verification passed: App, Widget, and Broadcast Info.plists valid!')
           PY
 
       - name: Upload MeowMSG-iOS.ipa artifact

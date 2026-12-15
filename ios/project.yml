@@ -3,17 +3,10 @@ options:
   bundleIdPrefix: com.meowmsg
   deploymentTarget:
     iOS: "16.0"
-packages:
-  SocketIO:
-    url: https://github.com/socketio/socket.io-client-swift
-    from: 16.1.0
-  WebRTC:
-    url: https://github.com/stasel/WebRTC
-    from: 125.0.0
 settings:
   base:
-    MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "2.0.2"
+    CURRENT_PROJECT_VERSION: "3"
     TARGETED_DEVICE_FAMILY: "1,2"
     SWIFT_VERSION: "5.9"
 targets:
@@ -28,14 +21,19 @@ targets:
     dependencies:
       - target: MeowMSGWidget
       - target: MeowMSGBroadcast
-      - package: SocketIO
-      - package: WebRTC
     entitlements:
       path: Entitlements/MeowMSG.entitlements
     settings:
       base:
         PRODUCT_NAME: MeowMSG
         PRODUCT_BUNDLE_IDENTIFIER: com.meowmsg.ios
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/BridgingHeader.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Vendor"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lmeowmsg_core"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Info.plist
@@ -57,7 +55,7 @@ targets:
         UIViewControllerBasedStatusBarAppearance: false
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSCameraUsageDescription: "MeowMSG uses your camera for E2EE video calls."
+        NSCameraUsageDescription: "MeowMSG uses your camera for E2EE video calls and photo capture."
         NSMicrophoneUsageDescription: "MeowMSG uses your microphone for voice channels, calls, and screen broadcasts."
         NSPhotoLibraryUsageDescription: "MeowMSG uses your photo library to share images, stickers, and avatars."
   MeowMSGWidget:

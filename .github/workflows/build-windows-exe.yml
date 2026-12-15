@@ -1,10 +1,10 @@
-name: Build MeowMSG Windows 11 WinUI 3 EXE
+name: Build MeowMSG Windows Rust EXE
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'desktop/meowmsg-win/**'
+      - 'desktop/meowmsg-rust/**'
       - 'desktop/meowmsg-rpc-tray/**'
       - 'native-rust/**'
       - '.github/workflows/build-windows-exe.yml'
@@ -25,21 +25,16 @@ jobs:
         shell: bash
         run: |
           python -m pip install --quiet pillow
-          python -c "from PIL import Image, ImageDraw; import os; os.makedirs('desktop/meowmsg-win/Assets', exist_ok=True); img = Image.open('client/public/logo.jpg').convert('RGBA'); s = min(img.size); left = (img.width - s)//2; top = (img.height - s)//2; img = img.crop((left, top, left + s, top + s)).resize((256, 256), Image.Resampling.LANCZOS); mask = Image.new('L', (256, 256), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, 255, 255), radius=48, fill=255); out = Image.new('RGBA', (256, 256), (0, 0, 0, 0)); out.paste(img, (0, 0), mask); out.save('desktop/meowmsg-win/Assets/meowmsg.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          python -c "from PIL import Image, ImageDraw; import os; os.makedirs('desktop/meowmsg-rust/assets', exist_ok=True); img = Image.open('client/public/logo.jpg').convert('RGBA'); s = min(img.size); left = (img.width - s)//2; top = (img.height - s)//2; img = img.crop((left, top, left + s, top + s)).resize((256, 256), Image.Resampling.LANCZOS); mask = Image.new('L', (256, 256), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, 255, 255), radius=48, fill=255); out = Image.new('RGBA', (256, 256), (0, 0, 0, 0)); out.paste(img, (0, 0), mask); out.save('desktop/meowmsg-rust/assets/meowmsg.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 
-      - name: Set up .NET 8 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Publish MeowMSG Native WinUI 3 (win-x64)
-        working-directory: desktop/meowmsg-win
-        run: dotnet publish MeowMSG.WinUI.csproj -c Release -r win-x64 -p:Platform=x64 -o ../../dist-win/winui
-
-      - name: Install Rust stable toolchain (RPC Companion)
+      - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+
+      - name: Build MeowMSG WebView Windows desktop binary
+        working-directory: desktop/meowmsg-rust
+        run: cargo build --release --target x86_64-pc-windows-msvc
 
       - name: Build MeowMSG RPC Tray Companion binary
         working-directory: desktop/meowmsg-rpc-tray
@@ -48,15 +43,14 @@ jobs:
       - name: Stage Windows binaries
         run: |
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
-          Copy-Item dist-win/winui/MeowMSG.exe dist-win/MeowMSG.exe
+          Copy-Item desktop/meowmsg-rust/target/x86_64-pc-windows-msvc/release/meowmsg-desktop.exe dist-win/MeowMSG.exe
           Copy-Item desktop/meowmsg-rpc-tray/target/x86_64-pc-windows-msvc/release/meowmsg-rpc-tray.exe dist-win/MeowMSG-RPC.exe
           Get-Item dist-win/MeowMSG.exe, dist-win/MeowMSG-RPC.exe
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MeowMSG-Windows-WinUI3
+          name: MeowMSG-Windows-Rust-EXE
           path: |
             dist-win/MeowMSG.exe
             dist-win/MeowMSG-RPC.exe
-            dist-win/winui/**
