@@ -54,14 +54,32 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Prepare Release Keystore (when configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/meowmsg-release.p12
+            {
+              echo "MEOWMSG_KEYSTORE_PATH=/tmp/meowmsg-release.p12"
+              echo "MEOWMSG_KEYSTORE_PASS=$ANDROID_KEYSTORE_PASS"
+              echo "MEOWMSG_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+              echo "MEOWMSG_KEY_PASS=$ANDROID_KEY_PASS"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Build Android 5+ Lite Release APK
         working-directory: android-legacy
         run: gradle assembleRelease --no-daemon
 
-      - name: Stage MeowMSG-Android5-Lite.apk
+      - name: Stage & Verify MeowMSG-Android5-Lite.apk
         run: |
           mkdir -p dist-apk
           cp android-legacy/app/build/outputs/apk/release/app-release.apk dist-apk/MeowMSG-Android5-Lite.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs dist-apk/MeowMSG-Android5-Lite.apk
           ls -lh dist-apk/MeowMSG-Android5-Lite.apk
 
       - name: Upload MeowMSG-Android5-Lite.apk artifact

@@ -11,11 +11,30 @@ android {
         applicationId = "com.meowmsg.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0-android-rust"
+        versionCode = 10
+        versionName = "2.0.3-android-rust"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("MEOWMSG_KEYSTORE_PATH")
+            val ksPass = System.getenv("MEOWMSG_KEYSTORE_PASS")
+            val ksAlias = System.getenv("MEOWMSG_KEY_ALIAS")
+            val keyPass = System.getenv("MEOWMSG_KEY_PASS")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists() && !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = if (!keyPass.isNullOrBlank()) keyPass else ksPass
+            }
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
         }
     }
 
@@ -27,7 +46,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            val rel = signingConfigs.getByName("release")
+            signingConfig = if (rel.storeFile != null) rel else signingConfigs.getByName("debug")
         }
     }
 
